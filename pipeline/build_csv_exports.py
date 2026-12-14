@@ -126,16 +126,20 @@ def export_cascade() -> tuple[str, int]:
         "source": r["source_publication"],
         "reference_period": r["period_basis"],
         "disclosure_status": _status(r),
+        "disclosure_note": r.get("disclosure_note") or "",
     } for r in records]
     rows.sort(key=lambda r: (r["decision_point"], r["ethnicity"]))
     return write_csv(
         "road-to-remand-cascade.csv",
         "PRISM-R: the road to remand, Relative Rate Index by decision point",
         "An RRI of 1.00 is parity with White children. The reference group is "
-        "White children at the same decision point.",
+        "White children at the same decision point. A row with a "
+        "disclosure_status of suppressed is an index withheld under "
+        "disclosure control; disclosure_note gives the reason.",
         ["decision_point", "ethnicity", "rri", "ci_lower", "ci_upper",
          "ci_method", "significance_flag", "events", "total", "pooled",
-         "year", "geo_id", "source", "reference_period", "disclosure_status"],
+         "year", "geo_id", "source", "reference_period", "disclosure_status",
+         "disclosure_note"],
         rows)
 
 
@@ -329,7 +333,8 @@ def main() -> int:
                     if value and _looks_numeric(value) and field in (
                             "value", "count", "population", "remand",
                             "numerator", "rate_per_100", "rate_per_1000",
-                            "source_rate", "rolling_avg_12m"):
+                            "source_rate", "rolling_avg_12m", "rri",
+                            "ci_lower", "ci_upper", "events", "total"):
                         leaks.append(f"{name}: suppressed row carries "
                                      f"{field}={value}")
     if leaks:

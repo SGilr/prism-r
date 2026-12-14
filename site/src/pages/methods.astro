@@ -144,7 +144,17 @@ const repoUrl = 'https://github.com/SGilr/prism-r';
         search, arrest, remand, and custodial sentence. Stop and search and
         arrest rates use the 2021 Census child population as the denominator;
         remand and custodial sentencing use a count of children already at that
-        stage. A fifth stage, charge, is out of scope for this version: no open
+        stage. Because the court-stage figures are conditional on a child
+        having reached the stage, their size cannot be ranked against the
+        population-based policing figures. The first three stages are the year
+        ending March 2025; custodial sentencing is pooled across the years
+        ending March 2023, 2024 and 2025. Each PRISM-R-derived index is
+        flagged in the data as having a 95% interval that excludes 1 or
+        includes it; the flag restates the interval and is not a separate
+        test. The remand index for children in the Other category is withheld
+        to protect a secondary suppression; the underlying counts are
+        published in YJB Youth Justice Statistics 2024 to 2025, Table 6.1. A
+        fifth stage, charge, is out of scope for this version: no open
         data gives child charges by ethnicity at a usable granularity. It is a
         candidate for a later version.
       </p>
@@ -302,7 +312,16 @@ const repoUrl = 'https://github.com/SGilr/prism-r';
       <p class="correction-note">
         Defects found in PRISM-R's own figures or methods are recorded, dated
         and kept permanently, whether or not anyone outside the project
-        noticed them. Four are recorded so far. On 23 September 2026 the
+        noticed them. Five are recorded so far. On 14 December 2026 the
+        cascade chart was found to give one period for four stages when
+        custodial sentencing is pooled over three years, the text ranked
+        court-stage disparity against policing-stage disparity when the two
+        are measured on different bases, and the home page's 28% was shown
+        without its basis. The same review found two published totals that
+        each gave back a suppressed cell by subtraction; the index for
+        children in the Other category at remand is now withheld, and one
+        further arrest cell is suppressed. No estimate or interval changed. On
+        23 September 2026 the
         suppression audit itself was found to carry the value of every cell
         it recorded as suppressed, 203 values at the time of the fix and
         served from this site since 18 May 2026; every one is also published
@@ -313,7 +332,7 @@ const repoUrl = 'https://github.com/SGilr/prism-r';
         search counts were found to be recoverable from their published
         rates, and 141 suppressed cells were republished in the explorer
         payloads because a derived step ran before the suppression stage.
-        Three of the four are the same failure, a suppression lost in a file
+        Four of the five involve the same failure, a suppression lost in a file
         derived from the one where it was applied. Each is written up in full,
         with the affected figures, how long they were exposed and what changed
         afterwards, in the corrections section of
@@ -416,11 +435,15 @@ const repoUrl = 'https://github.com/SGilr/prism-r';
         independently.
       </p>
       <p class="text-sm text-neutral-500">
-        Note: the White Paper quotes a 26% Black share of custodial remands;
-        the YJS supplementary tables used by PRISM-R show 28%. The discrepancy
-        is likely due to different cuts of the same underlying data, possibly
-        stock against flow or different reference periods; it does not
-        materially change the picture.
+        Note: the White Paper quotes a 26% Black share of custodial remands,
+        and PRISM-R's home page gives 28%. Both are from Youth Justice
+        Statistics 2024 to 2025 and both are for the year ending March 2025.
+        The 26% is a flow: 252 of the 988 remands to youth detention
+        accommodation made in the year, Table 6.1. The 28% is a stock: the
+        Black share of the monthly average population of children in custody
+        on remand, Table 6.3, among those whose ethnicity is known. The
+        national picture page uses the flow measure and the home page the
+        stock measure, and each says which.
       </p>
     </section>
 

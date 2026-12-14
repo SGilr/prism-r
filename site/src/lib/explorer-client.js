@@ -475,7 +475,7 @@ export function initExplorer(root, index) {
         });
         figure = groupBarChart(items,
           `${spec.label} for ${geography.geo_name} by ethnic group, ` +
-          `coloured bars, against the ${scope} figure in grey`,
+          `coloured bars, against the national figure in grey: ${scope}`,
           { nationalBars: spec.value_type !== "count", width: chartWidth });
       }
       const nationalNote = groups.length === 1 ? ""

@@ -51,6 +51,11 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from pipeline import ingest_home_office  # noqa: E402
+
 PROCESSED_DIR = REPO_ROOT / "data" / "processed"
 OUTPUT_DIR = PROCESSED_DIR / "explorer"
 
@@ -61,6 +66,13 @@ GEOGRAPHIES = PROCESSED_DIR / "geographies.json"
 
 YJB_GROUPS = ["Asian", "Black", "Mixed", "Other", "White"]
 NATIONAL_ENGLAND = "nat-england"
+# How the explorer names the stop and search and arrest comparators: the
+# source's own national figure, not a sum of the force cells shown.
+HOME_OFFICE_NATIONAL_SCOPE = {
+    "arrest_count": "Home Office national total for England and Wales",
+    "stop_search_rate": "Home Office national total for England and Wales, "
+                        "per 1,000 children in the Census 2021 population",
+}
 
 # Which level serves each indicator, and how the front end should describe it.
 INDICATORS = {
@@ -322,16 +334,23 @@ def build() -> tuple[dict, dict[str, list[dict]], list[str]]:
             continue
         key = f"{record['indicator']}|{record['year']}|{record['ethnicity'] or 'overall'}"
         national[key] = {"value": record["rate_per_100"], "scope": "England"}
-    # Stop and search and arrests: England and Wales, recomputed from the
-    # force counts over the Census denominator (the same basis as rri.json).
-    ss_counts: dict[tuple, int] = defaultdict(int)
-    for record in context:
-        if record["indicator"] not in ("stop_search_rate", "arrest_count"):
+    # Stop and search and arrests: the Home Office national total for
+    # England and Wales, read from the source table, over the Census
+    # denominator: the same figures as rri.json. Until December 2026 this
+    # was the sum of the force cells in context_indicators.json, which by
+    # this step have been through suppression, so the comparator fell short
+    # of the national figure by every withheld cell and disagreed with
+    # rri.json. The true total is safe to publish because the suppression
+    # stage leaves no ethnic group with exactly one withheld force cell for
+    # these indicators; tests/test_suppression.py checks that it holds.
+    ss_counts: dict[tuple, int] = {}
+    for indicator in ("stop_search_rate", "arrest_count"):
+        years = {r["year"] for r in context if r["indicator"] == indicator}
+        if not years:
             continue
-        if record["value"] is None:
-            continue
-        ss_counts[(record["indicator"], record["year"],
-                   record["ethnicity"] or "overall")] += record["value"]
+        (year,) = years
+        for ethnicity, count in ingest_home_office.national_counts(indicator).items():
+            ss_counts[(indicator, year, ethnicity)] = count
     national_pop = defaultdict(int)
     for by_eth in pop_lad.values():
         for ethnicity, count in by_eth.items():
@@ -343,10 +362,11 @@ def build() -> tuple[dict, dict[str, list[dict]], list[str]]:
             denominator = national_pop.get(ethnicity)
             national[key] = {
                 "value": round(count / denominator * 1000, 5) if denominator else None,
-                "scope": "England and Wales",
+                "scope": HOME_OFFICE_NATIONAL_SCOPE[indicator],
             }
         else:
-            national[key] = {"value": count, "scope": "England and Wales"}
+            national[key] = {"value": count,
+                             "scope": HOME_OFFICE_NATIONAL_SCOPE[indicator]}
     # imd_score: no England-and-Wales comparator exists, because IDACI and
     # WIMD are parallel scales that are never compared across the border. The
     # comparator is the mean within the record's own nation, and the scope

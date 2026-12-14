@@ -42,7 +42,10 @@ reads the by-ethnicity records written here.
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import json
+import os
 import sys
 import xml.sax
 import zipfile
@@ -52,6 +55,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PROCESSED_DIR = REPO_ROOT / "data" / "processed"
 RAW_HO = REPO_ROOT / "data" / "raw" / "home-office"
+ODS_CACHE_DIR = REPO_ROOT / "data" / "interim" / "ods-tables"
 
 SS_ODS = RAW_HO / "stop-search-open-data-tables-mar21-mar25.ods"
 ARR_ODS = RAW_HO / "arrests-open-data-tables-mar25.ods"
@@ -206,24 +210,65 @@ class _TableHandler(xml.sax.ContentHandler):
             self._done = True
 
 
-def read_ods_table(path: Path, table: str) -> tuple[list[str], list[dict]]:
-    """Return (header, records) for one named table of an ODS file.
-
-    Each record is a dict keyed by the header row; short rows are padded with
-    empty strings so every field is present.
-    """
+def _parse_ods_rows(path: Path, table: str) -> list[list[str]]:
+    """Every row of one named table of an ODS file, as lists of strings."""
     handler = _TableHandler(table)
     with zipfile.ZipFile(path) as archive, archive.open("content.xml") as content:
         parser = xml.sax.make_parser()
         parser.setContentHandler(handler)
         parser.parse(content)
-    if not handler.rows:
+    return handler.rows
+
+
+def _cached_ods_rows(path: Path, table: str) -> list[list[str]]:
+    """The parsed rows, kept in data/interim between processes.
+
+    Parsing either open data table takes tens of seconds, and a build runs
+    it in three separate processes (this ingest, the RRI computation and the
+    explorer). The rows are stored once as JSON under data/interim, which is
+    not committed, keyed by the SHA-256 of the source file, so a changed
+    download never meets a stale cache. The cache holds a copy of a public
+    source table and nothing derived; deleting it costs only time.
+    """
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    safe_table = "".join(c if c.isalnum() else "_" for c in table)
+    cache = ODS_CACHE_DIR / f"{digest[:32]}-{safe_table}.json"
+    if cache.exists():
+        try:
+            return json.loads(cache.read_text(encoding="utf-8"))
+        except ValueError:
+            pass  # a truncated cache file: parse again and replace it
+    rows = _parse_ods_rows(path, table)
+    try:
+        ODS_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        partial = cache.with_suffix(f".{os.getpid()}.tmp")
+        partial.write_text(json.dumps(rows), encoding="utf-8")
+        partial.replace(cache)
+    except OSError:
+        pass  # the cache is an optimisation; a read-only tree still builds
+    return rows
+
+
+@functools.lru_cache(maxsize=None)
+def read_ods_table(path: Path, table: str) -> tuple[list[str], list[dict]]:
+    """Return (header, records) for one named table of an ODS file.
+
+    Each record is a dict keyed by the header row; short rows are padded with
+    empty strings so every field is present.
+
+    Memoised for the life of the process, and the parsed rows are also kept
+    on disk between processes (see _cached_ods_rows). Several callers want
+    these tables: this ingest, the RRI computation, the explorer's national
+    comparator and the tests. Callers treat the returned rows as read-only.
+    """
+    rows = _cached_ods_rows(path, table)
+    if not rows:
         raise ValueError(f"{path.name}: table {table!r} not found or empty")
-    header = handler.rows[0]
+    header = rows[0]
     width = len(header)
     records = [
         dict(zip(header, row + [""] * (width - len(row))))
-        for row in handler.rows[1:]
+        for row in rows[1:]
         if any(cell.strip() for cell in row)
     ]
     return header, records
@@ -297,6 +342,26 @@ def force_population_by_ethnicity() -> tuple[dict, dict]:
 # --------------------------------------------------------------------------
 # Read the Home Office tables
 # --------------------------------------------------------------------------
+def national_counts(indicator: str) -> dict[str, int]:
+    """England and Wales counts for an indicator, from the source table.
+
+    Returns the count for each YJB ethnic group and, under "overall", every
+    search or arrest in the 42 force areas whatever the recorded ethnicity.
+    This is the Home Office national total. It is not the sum of the
+    force-level cells PRISM-R publishes, which omits cells withheld under
+    disclosure control, and it does not depend on whether the suppression
+    stage has run.
+    """
+    reader = {"stop_search_rate": read_stop_search,
+              "arrest_count": read_arrests}[indicator]
+    by_eth, overall, _ = reader(build_force_lookup())
+    counts = {group: 0 for group in YJB_GROUPS}
+    for (_, group), count in by_eth.items():
+        counts[group] += count
+    counts["overall"] = sum(overall.values())
+    return counts
+
+
 def _to_int(value: str) -> int:
     return int(value.replace(",", "").strip() or 0)
 

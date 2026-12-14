@@ -4,17 +4,17 @@
       "by_rule": {
         "inherited": 154,
         "primary": 89,
-        "secondary": 117
+        "secondary": 119
       },
       "cells_suppressed_by_dataset": {
-        "context_indicators.json": 297,
+        "context_indicators.json": 298,
         "custody_episode_length.json": 0,
         "custody_episodes_ending.json": 0,
         "custody_monthly.json": 54,
         "remand_outcomes.json": 6,
-        "rri.json": 0
+        "rri.json": 1
       },
-      "decisions": 360
+      "decisions": 362
     },
     "dataset": "suppression_audit",
     "generated_by": "pipeline/build.py",
@@ -2594,7 +2594,7 @@
     {
       "cell_id": "pf-dorset|2025|stop_search_rate|by_ethnicity|Mixed",
       "dataset": "context_indicators.json",
-      "detail": "secondary suppression of the smallest non-zero cell so the single suppressed cell in group 'pf-dorset|2025|stop_search_rate|by_ethnicity' cannot be recovered",
+      "detail": "secondary suppression of the smallest non-zero cell so the single suppressed cell in group 'national|2025|stop_search_rate|by_ethnicity|Mixed' cannot be recovered",
       "group": "pf-dorset|2025|stop_search_rate|by_ethnicity",
       "original_count": null,
       "reason": "next_smallest_nonzero",
@@ -2820,6 +2820,16 @@
       "reason": null,
       "resulting_state": "suppressed",
       "rule": "primary"
+    },
+    {
+      "cell_id": "pf-north-wales|2025|arrest_count|by_ethnicity|Mixed",
+      "dataset": "context_indicators.json",
+      "detail": "secondary suppression of the smallest non-zero cell so the single suppressed cell in group 'national|2025|arrest_count|by_ethnicity|Mixed' cannot be recovered",
+      "group": "pf-north-wales|2025|arrest_count|by_ethnicity",
+      "original_count": null,
+      "reason": "next_smallest_nonzero",
+      "resulting_state": "suppressed",
+      "rule": "secondary"
     },
     {
       "cell_id": "pf-north-wales|2025|stop_search_rate|by_ethnicity|Asian",
@@ -3620,6 +3630,16 @@
       "reason": null,
       "resulting_state": "suppressed",
       "rule": "primary"
+    },
+    {
+      "cell_id": "ew|remand|prism_r_derived|year_ending_march_2025|Other",
+      "dataset": "rri.json",
+      "detail": "index, interval and counts withheld: the row's total would give back the single suppressed remand cell for this group in remand_outcomes.json",
+      "group": "ew|remand|prism_r_derived|year_ending_march_2025",
+      "original_count": null,
+      "reason": "total_exposes_suppressed_cell",
+      "resulting_state": "suppressed",
+      "rule": "secondary"
     }
   ]
 }
