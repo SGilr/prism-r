@@ -6,7 +6,11 @@ Five rules:
   2. Secondary suppression: if a group holds exactly one suppressed cell, the
      next-smallest non-zero cell in that group is suppressed too, so the
      single value cannot be recovered by subtraction. A true zero is
-     suppressed only as a fallback, when no non-zero cell remains.
+     suppressed only as a fallback, when no non-zero cell remains. A cell
+     can sit in more than one group, where more than one total over it is
+     published, a row total and a column total for example; the rule is
+     then applied until no group of either kind holds exactly one
+     suppressed cell.
   3. Rate threshold: a rate is not shown where its denominator is below 100.
   4. Audit: every decision is recorded, so the rule is visible and not just
      its effect. write_audit emits the audit trail as JSON.
@@ -47,6 +51,8 @@ class Cell:
 
     cell_id            unique identifier
     group              cells sharing a group form one suppression dimension
+    extra_groups       further groups the cell belongs to, where a second
+                       published total runs across it; see rule 2
     count              the count, or None where the source gives no value
     denominator        the population behind a rate, used by rule 3; optional
     source_suppressed  True where the source has already suppressed the value
@@ -57,6 +63,7 @@ class Cell:
     count: int | None = None
     denominator: int | None = None
     source_suppressed: bool = False
+    extra_groups: tuple[str, ...] = ()
 
 
 @dataclass
@@ -129,52 +136,66 @@ def apply_suppression(cells: list[Cell]) -> SuppressionResult:
                 f"count between 1 and {PRIMARY_THRESHOLD - 1}, below threshold {PRIMARY_THRESHOLD}",
             )
 
-    # Rule 2: secondary suppression, per group.
+    # Rule 2: secondary suppression, per group. Groups are disjoint unless a
+    # cell names extra_groups, in which case suppressing a cell to protect
+    # one group can leave another group holding exactly one suppressed cell,
+    # so the pass repeats until none does. With no extra_groups one pass
+    # settles it and the result is what a single pass always gave.
     groups: dict[str, list[Cell]] = {}
     for cell in ordered:
-        groups.setdefault(cell.group, []).append(cell)
-    for group in sorted(groups):
-        members = groups[group]
-        suppressed = [c for c in members if state[c.cell_id]["suppressed"]]
-        if len(suppressed) != 1:
-            continue
-        candidates = [
-            c
-            for c in members
-            if not state[c.cell_id]["suppressed"] and c.count is not None
-        ]
-        if not candidates:
-            audit.append(
-                {
-                    "cell_id": None,
-                    "group": group,
-                    "rule": "secondary",
-                    "reason": None,
-                    "original_count": None,
-                    "resulting_state": "not applied",
-                    "detail": "one cell suppressed but no further cell to suppress",
-                }
-            )
-            continue
-        # The next-smallest rule prefers a non-zero cell: suppressing a true
-        # zero protects the primary cell but needlessly hides a zero. A zero
-        # is suppressed only as a fallback, when no non-zero cell remains.
-        non_zero = [c for c in candidates if c.count > 0]
-        if non_zero:
-            target = min(non_zero, key=lambda c: (c.count, c.cell_id))
-            reason = "next_smallest_nonzero"
-            detail = (
-                f"secondary suppression of the smallest non-zero cell so the "
-                f"single suppressed cell in group {group!r} cannot be recovered"
-            )
-        else:
-            target = min(candidates, key=lambda c: c.cell_id)
-            reason = "secondary_skipped_zero"
-            detail = (
-                f"every remaining cell in group {group!r} is a true zero; a "
-                f"zero is suppressed to preserve the primary suppressed cell"
-            )
-        _suppress(target.cell_id, "secondary", detail, reason=reason)
+        for name in (cell.group, *cell.extra_groups):
+            groups.setdefault(name, []).append(cell)
+    unprotectable: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for group in sorted(groups):
+            if group in unprotectable:
+                continue
+            members = groups[group]
+            suppressed = [c for c in members if state[c.cell_id]["suppressed"]]
+            if len(suppressed) != 1:
+                continue
+            candidates = [
+                c
+                for c in members
+                if not state[c.cell_id]["suppressed"] and c.count is not None
+            ]
+            if not candidates:
+                unprotectable.add(group)
+                audit.append(
+                    {
+                        "cell_id": None,
+                        "group": group,
+                        "rule": "secondary",
+                        "reason": None,
+                        "original_count": None,
+                        "resulting_state": "not applied",
+                        "detail": "one cell suppressed but no further cell to suppress",
+                    }
+                )
+                continue
+            # The next-smallest rule prefers a non-zero cell: suppressing a
+            # true zero protects the primary cell but needlessly hides a
+            # zero. A zero is suppressed only as a fallback, when no
+            # non-zero cell remains.
+            non_zero = [c for c in candidates if c.count > 0]
+            if non_zero:
+                target = min(non_zero, key=lambda c: (c.count, c.cell_id))
+                reason = "next_smallest_nonzero"
+                detail = (
+                    f"secondary suppression of the smallest non-zero cell so the "
+                    f"single suppressed cell in group {group!r} cannot be recovered"
+                )
+            else:
+                target = min(candidates, key=lambda c: c.cell_id)
+                reason = "secondary_skipped_zero"
+                detail = (
+                    f"every remaining cell in group {group!r} is a true zero; a "
+                    f"zero is suppressed to preserve the primary suppressed cell"
+                )
+            _suppress(target.cell_id, "secondary", detail, reason=reason)
+            changed = True
 
     # Rule 3: rate threshold.
     for cell in ordered:

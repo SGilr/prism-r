@@ -2,6 +2,7 @@
 import Base from '../layouts/Base.astro';
 import {
   renderCascade,
+  renderPooledCustody,
   renderDisproportion,
   renderRemandMix,
   renderForceChoropleth,
@@ -12,6 +13,7 @@ import {
 const edition = custodyEdition();
 
 const cascade = renderCascade();
+const pooledCustody = renderPooledCustody();
 const disproportion = renderDisproportion();
 const remandMix = renderRemandMix();
 const choropleth = renderForceChoropleth();
@@ -52,7 +54,7 @@ const survey = {
       <p>
         This page traces youth remand disproportionality in England and Wales
         through the decisions that lead to it. It works at England and Wales
-        level. The five charts are PRISM-R's own analysis of open data; they
+        level. The six charts are PRISM-R's own analysis of open data; they
         are distinct from the published headline statistics on the home page,
         and each is captioned with its source. The final section quotes HM
         Inspectorate of Prisons' survey of children in custody and is marked
@@ -73,6 +75,17 @@ const survey = {
           decision. The cascade follows children through four decision points,
           from the first police contact to the court.
         </p>
+        <p>
+          The four stages are not measured on one base. Stop and search and
+          arrest are rates per child in the Census 2021 population aged 10 to
+          17, while remand is the share of children subject to a remand
+          decision who are remanded to youth detention accommodation, and
+          custodial sentencing is the share of children sentenced for
+          indictable offences who receive immediate custody. The periods
+          differ too: the first three stages are the year ending March 2025,
+          and custodial sentencing is pooled across the years ending March
+          2023, 2024 and 2025.
+        </p>
       </div>
       <div class="cascade-chart mt-6" set:html={cascade} />
       <p class="chart-download"><a href="/data/csv/road-to-remand-cascade.csv" download>Download this chart's data (CSV)</a></p>
@@ -84,12 +97,19 @@ const survey = {
       </h3>
       <p>
         The four ethnic groups diverge across the cascade. For Black children
-        the disparity is widest at the first point of contact: a stop and
-        search rate 2.40 times the White rate. It is lower at each court stage,
-        1.92 at remand and 1.59 at pooled custodial sentencing. For Asian
-        children the pattern runs the other way, rising from 0.60 at stop and
-        search and 0.52 at arrest, both below parity, to 1.51 at remand and
-        1.38 at custodial sentencing.
+        the index is above 1 at every stage: a stop and search rate 2.40 times
+        the White rate and an arrest rate 1.76 times it, then 1.92 at remand
+        and 1.59 at pooled custodial sentencing. For Asian children the
+        policing stages are below parity, 0.60 at stop and search and 0.52 at
+        arrest, and the court stages above it, 1.51 at remand and 1.38 at
+        custodial sentencing.
+      </p>
+      <p>
+        The size of a policing-stage index cannot be ranked against the size
+        of a court-stage index. The court-stage figures are conditional on a
+        child having reached that stage, so 1.92 at remand is not a smaller
+        disparity than 2.40 at stop and search; it is a different measure,
+        taken among children already selected by the stages before it.
       </p>
       <p>
         These are distinct findings. PRISM-R reports them separately rather
@@ -102,14 +122,45 @@ const survey = {
         Disparity appears before the court
       </h3>
       <p>
-        Measurable disparity is present at stop and search and at arrest, for
-        Black children and children of Mixed Heritage, before any court
-        involvement. The
-        disproportionality visible at remand is therefore not created at the
-        court stage alone: a substantial part of it is already present in the
-        policing decisions upstream. On these figures, much of the measured
-        racial disparity is generated before a child reaches the court.
+        Disparity is present before any court involvement. For Black
+        children it is marked at both policing stages: 2.40 at stop and
+        search (95% confidence interval 2.35 to 2.46) and 1.76 at arrest
+        (1.71 to 1.81). For children of Mixed Heritage the stop and search
+        index is only slightly above parity, 1.04 (1.01 to 1.07), and the
+        arrest index is 1.23 (1.19 to 1.27).
       </p>
+      <p>
+        The court-stage indices above 1 then show further disparity among
+        the children who reach court. At remand the three groups shown, Black,
+        Mixed Heritage and Asian children, are above parity and every interval
+        excludes 1; the index for children in the Other category is withheld
+        under disclosure control. At pooled custodial sentencing
+        the intervals for Black and Asian children exclude 1; those for
+        children of Mixed Heritage, 1.18 (0.93 to 1.48), and children in the
+        Other category, 1.47 (0.96 to 2.18), include it.
+      </p>
+    </section>
+
+    <!-- CHART A2: pooled custodial sentencing with its single years -->
+    <section class="mt-10">
+      <h3 class="font-sans text-base font-semibold text-ink">
+        How stable the custodial sentencing figure is
+      </h3>
+      <div class="mt-3 space-y-4 leading-relaxed">
+        <p>
+          The custodial sentencing index is pooled because single years rest
+          on small counts and move sharply. For Black children the
+          single-year index runs 1.52, 2.57 and 0.91 across the years ending
+          March 2023, 2024 and 2025. The chart sets each pooled estimate
+          beside the three single-year estimates it is built from, so the
+          instability is visible and not smoothed away.
+        </p>
+      </div>
+      <div class="cascade-chart mt-6" set:html={pooledCustody} />
+      <p class="chart-download"><a href="/data/csv/road-to-remand-cascade.csv" download>Download this chart's data (CSV)</a></p>
+    </section>
+
+    <section class="mt-10 space-y-4 leading-relaxed">
     </section>
 
     <!-- CHART B: headline disproportion -->
@@ -121,9 +172,18 @@ const survey = {
         <p>
           Black children are about 6% of the 10 to 17 population of England and
           Wales, and about 26% of children remanded to youth detention
-          accommodation in the year ending March 2025. The bars below set each
-          ethnic group's share of the child population against its share of
-          custodial remand.
+          accommodation in the year ending March 2025: 252 of 988 remands. The
+          bars below set each ethnic group's share of the child population
+          against its share of custodial remand.
+        </p>
+        <p>
+          This is a share of remand decisions made in the year, from YJS
+          Table 6.1. The home page's 28% is a different measure from the same
+          publication: the Black share of the average population of children
+          held in custody on remand during that year, from Table 6.3. The two
+          are consistent. A group
+          <a href="#remand-duration" class="underline underline-offset-2 hover:text-accent">whose remands last longer</a>
+          makes up more of the population held than of the decisions made.
         </p>
       </div>
       <div class="chart mt-6" set:html={disproportion} />
@@ -213,7 +273,7 @@ const survey = {
     </section>
 
     <!-- CHART E: remand duration by ethnicity -->
-    <section class="mt-12">
+    <section id="remand-duration" class="mt-12 scroll-mt-6">
       <h2 class="font-sans text-lg font-semibold tracking-tight text-ink">
         How long children spend on remand
       </h2>
@@ -482,6 +542,73 @@ const survey = {
       height: 0;
       border-radius: 0;
       border-top: 2px dashed #888780;
+    }
+    .cascade-chart :global(.cascade-table) {
+      width: 100%;
+      margin-top: 0.9rem;
+      border-collapse: collapse;
+      font-family: Inter, system-ui, sans-serif;
+      font-size: 0.82rem;
+      line-height: 1.35;
+    }
+    .cascade-chart :global(.cascade-table caption) {
+      caption-side: top;
+      text-align: left;
+      font-size: 0.78rem;
+      color: #6a6a6a;
+      padding-bottom: 0.5rem;
+    }
+    .cascade-chart :global(.cascade-table th),
+    .cascade-chart :global(.cascade-table td) {
+      padding: 0.35rem 0.5rem;
+      border-bottom: 1px solid #e5e5e5;
+      text-align: right;
+      vertical-align: top;
+      font-variant-numeric: tabular-nums;
+    }
+    .cascade-chart :global(.cascade-table thead th) {
+      font-weight: 600;
+      color: #1a1a1a;
+      vertical-align: bottom;
+      border-bottom: 1px solid #1a1a1a;
+    }
+    .cascade-chart :global(.cascade-table tbody th) {
+      text-align: left;
+      font-weight: 400;
+      color: #1a1a1a;
+      white-space: nowrap;
+    }
+    .cascade-chart :global(.cascade-table tbody th .sw) {
+      margin-right: 0.4rem;
+      vertical-align: -0.05rem;
+    }
+    .cascade-chart :global(.cascade-table td) {
+      font-weight: 600;
+      color: #1a1a1a;
+    }
+    .cascade-chart :global(.cascade-table th span:not(.sw)),
+    .cascade-chart :global(.cascade-table td span) {
+      display: block;
+      font-weight: 400;
+      font-size: 0.72rem;
+      color: #6a6a6a;
+    }
+    .cascade-chart :global(.cascade-table td.withheld) {
+      font-weight: 400;
+      font-style: italic;
+      color: #6a6a6a;
+    }
+    .cascade-chart :global(.cascade-table-note) {
+      font-family: Inter, system-ui, sans-serif;
+      font-size: 0.74rem;
+      line-height: 1.5;
+      color: #6a6a6a;
+      margin: 0.45rem 0 0;
+    }
+    @media (max-width: 640px) {
+      .cascade-chart :global(.cascade-table) { font-size: 0.74rem; }
+      .cascade-chart :global(.cascade-table th),
+      .cascade-chart :global(.cascade-table td) { padding-left: 0.25rem; padding-right: 0.25rem; }
     }
     .cascade-chart :global(.cascade-finding) {
       font-size: 0.92rem;

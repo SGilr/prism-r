@@ -20,10 +20,16 @@ const metricUrl =
 const whitePaperUrl =
   'https://assets.publishing.service.gov.uk/media/6a06eb37c0cc74b4523e4e8c/youth-justice-white-paper.pdf';
 
+// The three remand shares are a stock measure: YJS Table 6.3, the monthly
+// average population of children in custody on remand, year ending March
+// 2025, as a share of those whose ethnicity is known. They are not the share
+// of remand decisions (Table 6.1, a flow), which is what the national picture
+// page charts and which gives 26% for Black children. The note beneath the
+// figures says so; see docs/methods.md, Corrections, 14 December 2026.
 const headline = [
-  { value: '28%', label: 'Black children as a share of children remanded' },
-  { value: '18%', label: 'Mixed Heritage children as a share of children remanded' },
-  { value: '16%', label: 'Asian children and children in the Other category, as a share of children remanded' },
+  { value: '28%', label: 'Black children as a share of children in custody on remand' },
+  { value: '18%', label: 'Mixed Heritage children as a share of children in custody on remand' },
+  { value: '16%', label: 'Asian children and children in the Other category, as a share of children in custody on remand' },
   { value: '62%', label: 'Remanded children who did not receive a custodial sentence' },
 ];
 ---
@@ -88,8 +94,18 @@ const headline = [
           href={yjsUrl}
           class="underline underline-offset-2 hover:text-accent"
         >
-          {yjsCitation}</a>. The charts on the national picture page are
-        PRISM-R's own analysis and are labelled as such.
+          {yjsCitation}</a>. The three remand shares are from Table 6.3:
+        the monthly average population of children in custody on remand in
+        the year ending March 2025, as a share of those whose ethnicity is
+        known. That is a measure of who is held on remand at any one time. The
+        national picture page charts a different measure, the share of remand
+        decisions in the same year (Table 6.1), on which Black children are
+        about 26%: 252 of 988 remands to youth detention accommodation. A
+        group can make up more of the population held than of the decisions
+        made
+        <a href="/national#remand-duration" class="underline underline-offset-2 hover:text-accent">where its remands last longer</a>.
+        The charts on the national
+        picture page are PRISM-R's own analysis and are labelled as such.
       </p>
     </section>
 
@@ -154,8 +170,8 @@ const headline = [
             National picture
           </a>
           <span class="mt-1 block leading-relaxed">
-            The road-to-remand cascade, and what it reveals about where
-            disparity is generated.
+            The road-to-remand cascade, and what it shows about where
+            disparity is present.
           </span>
         </li>
         <li class="border-b border-neutral-200 py-4">

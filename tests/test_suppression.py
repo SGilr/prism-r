@@ -348,7 +348,8 @@ PROCESSED_DIR = REPO_ROOT / "data" / "processed"
 # Fields from which a suppressed count could be reconstructed. A rate needs a
 # denominator; a numerator is the count itself under another name.
 RECOVERABLE_FIELDS = ("numerator", "rate_per_100", "rate_per_1000",
-                      "source_rate", "share", "percentage", "proportion")
+                      "source_rate", "share", "percentage", "proportion",
+                      "rri", "ci_lower", "ci_upper", "events", "total")
 
 # Denominator bases a rate might have been computed against. rate_per_100 is
 # a percentage of the denominator, rate_per_1000 a rate per mille.
@@ -710,3 +711,272 @@ def test_a_rate_threshold_entry_on_a_suppressed_cell_carries_no_count():
     entries = [a for a in result.audit if a["cell_id"] == "small"]
     assert {a["rule"] for a in entries} == {"primary", "rate-threshold"}
     assert all(a["original_count"] is None for a in entries)
+
+
+# --------------------------------------------------------------------------
+# Rule 2 across more than one published total
+# --------------------------------------------------------------------------
+def test_a_cell_under_two_totals_is_protected_in_both():
+    """A force-level cell sits in a row (its force) and a column (its ethnic
+    group, whose national total is also published). Suppressing by row alone
+    leaves column "m" with exactly one suppressed cell, which the national
+    total gives back; the column rule suppresses a second."""
+    cells = [
+        Cell("f1|a", "f1", 3, extra_groups=("col|a",)),
+        Cell("f1|m", "f1", 4, extra_groups=("col|m",)),
+        Cell("f1|w", "f1", 900, extra_groups=("col|w",)),
+        Cell("f2|a", "f2", 2, extra_groups=("col|a",)),
+        Cell("f2|m", "f2", 40, extra_groups=("col|m",)),
+        Cell("f2|o", "f2", 5, extra_groups=("col|o",)),
+        Cell("f2|w", "f2", 800, extra_groups=("col|w",)),
+        Cell("f3|m", "f3", 60, extra_groups=("col|m",)),
+        Cell("f3|w", "f3", 700, extra_groups=("col|w",)),
+    ]
+    by = _by_id(apply_suppression(cells))
+    # Column m: f1|m is primary; f2|m, the next smallest, joins it.
+    assert by["f1|m"]["rule"] == "primary"
+    assert by["f2|m"]["rule"] == "secondary"
+    # No group of either kind is left holding exactly one suppressed cell.
+    membership = {}
+    for cell in cells:
+        for group in (cell.group, *cell.extra_groups):
+            membership.setdefault(group, []).append(cell.cell_id)
+    for group, ids in membership.items():
+        hidden = sum(1 for i in ids if by[i]["suppressed"])
+        open_cells = sum(1 for i in ids if not by[i]["suppressed"])
+        assert hidden != 1 or open_cells == 0, group
+
+
+def test_extra_groups_cascade_until_every_group_is_settled():
+    """Protecting a column can open a row, and that row is then protected."""
+    cells = [
+        Cell("f1|m", "f1", 3, extra_groups=("col|m",)),
+        Cell("f1|o", "f1", 4, extra_groups=("col|o",)),
+        Cell("f2|m", "f2", 30, extra_groups=("col|m",)),
+        Cell("f2|o", "f2", 50, extra_groups=("col|o",)),
+        Cell("f2|w", "f2", 500, extra_groups=("col|w",)),
+        Cell("f3|w", "f3", 600, extra_groups=("col|w",)),
+    ]
+    by = _by_id(apply_suppression(cells))
+    # f1's two primaries leave columns m and o with one hidden cell each, so
+    # f2|m and f2|o are suppressed, which settles row f2 with two hidden.
+    assert by["f2|m"]["suppressed"] and by["f2|o"]["suppressed"]
+    assert not by["f2|w"]["suppressed"] and not by["f3|w"]["suppressed"]
+
+
+def test_cells_without_extra_groups_behave_as_before():
+    plain = [Cell("a", "g", 3), Cell("b", "g", 50), Cell("c", "g", 70)]
+    result = apply_suppression(plain)
+    assert [c["rule"] for c in result.cells] == ["primary", "secondary", None]
+
+
+# --------------------------------------------------------------------------
+# Rule 2 on the published outputs: nothing recoverable from a total
+# --------------------------------------------------------------------------
+def _determined(unknowns: list, equations: list[set]) -> set:
+    """The unknowns a set of published totals fixes exactly.
+
+    Each equation is the set of unknowns that one published total sums over,
+    after the published cells are subtracted from it. Only the structure is
+    needed, not the values: an unknown is recoverable when its unit vector
+    lies in the row space of the system, whatever the totals are. The test
+    therefore never reads, computes or prints a suppressed figure.
+    """
+    import numpy as np
+
+    if not unknowns or not equations:
+        return set()
+    index = {u: i for i, u in enumerate(unknowns)}
+    matrix = np.zeros((len(equations), len(unknowns)))
+    for row, members in enumerate(equations):
+        for member in members:
+            matrix[row, index[member]] = 1.0
+    rank = np.linalg.matrix_rank(matrix)
+    found = set()
+    for unknown, column in index.items():
+        unit = np.zeros((1, len(unknowns)))
+        unit[0, column] = 1.0
+        if np.linalg.matrix_rank(np.vstack([matrix, unit])) == rank:
+            found.add(unknown)
+    return found
+
+
+def _is_suppressed(record: dict) -> bool:
+    return (record.get("suppressed") is True
+            or record.get("disclosure_status") in ("suppressed", "source_suppressed"))
+
+
+def test_determined_finds_a_cell_a_total_gives_back():
+    """The helper itself, on the two shapes that matter."""
+    # One hidden cell under a published total: recoverable.
+    assert _determined(["a"], [{"a"}]) == {"a"}
+    # Two hidden cells under one total: only their sum is known.
+    assert _determined(["a", "b"], [{"a", "b"}]) == set()
+    # A second total over one of them alone gives both back.
+    assert _determined(["a", "b"], [{"a", "b"}, {"a"}]) == {"a", "b"}
+
+
+def _remand_system(rri_rows: list[dict]):
+    """Unknowns and published totals over the suppressed remand cells."""
+    remand = json.loads((PROCESSED_DIR / "remand_outcomes.json").read_text("utf-8"))["records"]
+    cell_id = lambda r: (r["year"], r["remand_type"], r["breakdown"],  # noqa: E731
+                         r["ethnicity"], r["sex"], r["age_band"])
+    unknowns = [cell_id(r) for r in remand if _is_suppressed(r)]
+    equations = []
+    # Each breakdown of a remand type sums to that type's published total.
+    totals = {(r["year"], r["remand_type"]) for r in remand
+              if r["breakdown"] == "total" and not _is_suppressed(r)}
+    groups = {}
+    for record in remand:
+        if record["breakdown"] == "total":
+            continue
+        groups.setdefault(
+            (record["year"], record["remand_type"], record["breakdown"]), []
+        ).append(record)
+    for (year, remand_type, _), members in groups.items():
+        if (year, remand_type) in totals:
+            equations.append({cell_id(r) for r in members if _is_suppressed(r)})
+    # A remand RRI row's total sums one ethnic group across remand types.
+    for row in rri_rows:
+        if (row["provenance"] != "prism_r_derived" or row["decision_point"] != "remand"
+                or row["total"] is None):
+            continue
+        equations.append({
+            cell_id(r) for r in remand
+            if r["breakdown"] == "ethnicity" and r["year"] == row["year"]
+            and r["ethnicity"] == row["ethnicity"] and _is_suppressed(r)})
+    return unknowns, [e for e in equations if e]
+
+
+def _home_office_system(rri_rows: list[dict]):
+    """Unknowns and published totals over suppressed force-level cells.
+
+    A force's overall count also includes records of not-stated ethnicity,
+    which PRISM-R publishes nationally but not by force, so each force with
+    a suppressed cell carries one more unknown and the national not-stated
+    figure is one more total.
+    """
+    context = json.loads((PROCESSED_DIR / "context_indicators.json").read_text("utf-8"))["records"]
+    indicator_of = {"stop_search": "stop_search_rate", "arrest": "arrest_count"}
+    unknowns, equations = [], []
+    for decision_point, indicator in indicator_of.items():
+        cells = [r for r in context
+                 if r["indicator"] == indicator and r["breakdown"] == "by_ethnicity"]
+        hidden = [r for r in cells if _is_suppressed(r)]
+        cell_id = lambda r: (indicator, r["geo_id"], r["ethnicity"])  # noqa: E731
+        unknowns += [cell_id(r) for r in hidden]
+        forces = sorted({r["geo_id"] for r in hidden})
+        unknowns += [(indicator, force, "not stated") for force in forces]
+        for force in forces:
+            equations.append(
+                {cell_id(r) for r in hidden if r["geo_id"] == force}
+                | {(indicator, force, "not stated")})
+        equations.append({(indicator, force, "not stated") for force in forces})
+        for row in rri_rows:
+            if (row["provenance"] == "prism_r_derived"
+                    and row["decision_point"] == decision_point
+                    and row["events"] is not None):
+                equations.append({cell_id(r) for r in hidden
+                                  if r["ethnicity"] == row["ethnicity"]})
+        # The explorer's national comparator is the Home Office national
+        # total for the group: one more published total over its cells.
+        for ethnicity in _explorer_national_groups(indicator):
+            equations.append({cell_id(r) for r in hidden
+                              if r["ethnicity"] == ethnicity})
+    return unknowns, [e for e in equations if e]
+
+
+def _explorer_national_groups(indicator: str) -> set:
+    """Ethnic groups for which explorer/pfa.json publishes a national value."""
+    rows = json.loads(
+        (PROCESSED_DIR / "explorer" / "pfa.json").read_text("utf-8"))["records"]
+    return {r["ethnicity"] for r in rows
+            if r["indicator"] == indicator and r["ethnicity"] != "overall"
+            and r.get("national_value") is not None}
+
+
+def test_the_explorer_comparator_is_the_national_total_and_exposes_nothing():
+    """explorer/pfa.json carries the Home Office national total as each
+    arrest and stop and search row's national_value, the same figure as
+    rri.json. That is safe only while no ethnic group has exactly one
+    suppressed force cell, which is asserted here directly as well as
+    through the system of totals above."""
+    rri = json.loads((PROCESSED_DIR / "rri.json").read_text("utf-8"))["records"]
+    context = json.loads(
+        (PROCESSED_DIR / "context_indicators.json").read_text("utf-8"))["records"]
+    pfa = json.loads(
+        (PROCESSED_DIR / "explorer" / "pfa.json").read_text("utf-8"))["records"]
+    population = {r["ethnicity"]: r["total"] for r in rri
+                  if r["decision_point"] == "arrest"
+                  and r["provenance"] == "prism_r_derived"}
+    for decision_point, indicator in (("stop_search", "stop_search_rate"),
+                                      ("arrest", "arrest_count")):
+        events = {r["ethnicity"]: r["events"] for r in rri
+                  if r["decision_point"] == decision_point
+                  and r["provenance"] == "prism_r_derived"}
+        groups = _explorer_national_groups(indicator)
+        assert groups == set(events)
+        for ethnicity in groups:
+            values = {r["national_value"] for r in pfa
+                      if r["indicator"] == indicator and r["ethnicity"] == ethnicity}
+            expected = (events[ethnicity] if indicator == "arrest_count"
+                        else round(events[ethnicity] / population[ethnicity] * 1000, 5))
+            assert values == {expected}, (indicator, ethnicity)
+            hidden = sum(1 for r in context if r["indicator"] == indicator
+                         and r["ethnicity"] == ethnicity and _is_suppressed(r))
+            assert hidden != 1, (
+                f"{indicator}, {ethnicity}: one suppressed force cell under a "
+                "published national total")
+
+
+def test_no_published_total_gives_back_a_suppressed_cell():
+    """Rule 2, checked across files: no suppressed cell may be recoverable
+    by subtraction from any total PRISM-R publishes.
+
+    The totals that matter sit in a different file from the cells. rri.json
+    publishes, as the events and total of an index row, the national sum of
+    force-level arrest and stop and search cells, and the sum of a group's
+    remand decisions across remand types. Until December 2026 two of those
+    sums ran over exactly one suppressed cell: the Other group's remand
+    total, and national Mixed arrests. Both are recorded under Corrections
+    in docs/methods.md.
+    """
+    rri = json.loads((PROCESSED_DIR / "rri.json").read_text("utf-8"))["records"]
+    for name, (unknowns, equations) in {
+        "remand_outcomes.json": _remand_system(rri),
+        "context_indicators.json": _home_office_system(rri),
+    }.items():
+        cells = {u for u in unknowns if u[-1] != "not stated"}
+        exposed = _determined(unknowns, equations) & cells
+        assert not exposed, (
+            f"{len(exposed)} suppressed cells in {name} are recoverable by "
+            f"subtraction from published totals: {sorted(map(str, exposed))[:5]}")
+
+
+def test_the_remand_total_that_was_withheld_would_expose_a_cell():
+    """The test above has teeth: put the withheld total back and it fails.
+
+    The row withheld from rri.json is given a placeholder total, which is
+    all the structural check needs, and the suppressed remand cell it sums
+    over becomes recoverable again.
+    """
+    rri = json.loads((PROCESSED_DIR / "rri.json").read_text("utf-8"))["records"]
+    withheld = [r for r in rri if r.get("suppressed") is True
+                and r["decision_point"] == "remand"]
+    assert withheld, "expected a withheld child remand RRI row"
+    restored = [dict(r, total=0) if r in withheld else r for r in rri]
+    unknowns, equations = _remand_system(restored)
+    assert _determined(unknowns, equations), (
+        "restoring the withheld total should make a suppressed cell recoverable")
+
+
+def test_a_withheld_rri_row_carries_nothing_and_says_why():
+    rri = json.loads((PROCESSED_DIR / "rri.json").read_text("utf-8"))["records"]
+    for row in rri:
+        if row.get("suppressed") is not True:
+            continue
+        for field in ("rri", "ci_lower", "ci_upper", "significance_flag",
+                      "events", "total"):
+            assert row[field] is None, (row["decision_point"], row["ethnicity"], field)
+        assert row["disclosure_status"] == "suppressed"
+        assert "Table 6.1" in row["disclosure_note"]

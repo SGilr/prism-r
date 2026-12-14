@@ -5,8 +5,9 @@
  * rendered with Observable Plot against a linkedom document. Charts are
  * generated when the Astro site builds; nothing runs in the browser.
  *
- * Three charts:
+ * The national charts:
  *   renderCascade        the road-to-remand RRI cascade (rri.json)
+ *   renderPooledCustody  pooled custodial sentencing RRI with its single years
  *   renderDisproportion  child population vs custodial remand, by ethnicity
  *   renderRemandMix      remand decision mix by ethnicity
  */
@@ -41,20 +42,39 @@ const FONT = "'Source Serif 4', Georgia, serif";
 const UI_FONT = "Inter, system-ui, sans-serif";
 
 // Cascade design. The plot area is 560 x 260; an RRI of 0.5 sits at y 260 and
-// 2.5 at y 0. Colours and emphasis tints follow the agreed reference design.
+// 2.5 at y 0, which holds every interval drawn. Colours and emphasis tints
+// follow the agreed reference design.
 const CASCADE_STAGES = ["Stop and search", "Arrest", "Remand", "Custodial sentence"];
+const CASCADE_STAGE_NOTE = ["", "", "", "(pooled, 3 years)"];
 const CASCADE_DECISIONS = ["stop_search", "arrest", "remand", "custodial_sentence"];
 const CASCADE_X = [0, 187, 374, 560];
 const CASCADE_LINE = {
-  Black: { colour: "#534AB7", emphasis: "#3C3489", width: 2.5, radius: 4 },
-  Mixed: { colour: "#D85A30", emphasis: "#D85A30", width: 2.5, radius: 4 },
-  Asian: { colour: "#1D9E75", emphasis: "#0F6E56", width: 2.5, radius: 4 },
-  Other: { colour: "#888780", emphasis: "#888780", width: 2, radius: 3.5 },
+  Black: { colour: "#534AB7", emphasis: "#3C3489", width: 2.5, radius: 4, dodge: -7.5 },
+  Mixed: { colour: "#D85A30", emphasis: "#D85A30", width: 2.5, radius: 4, dodge: -2.5 },
+  Asian: { colour: "#1D9E75", emphasis: "#0F6E56", width: 2.5, radius: 4, dodge: 2.5 },
+  Other: { colour: "#888780", emphasis: "#888780", width: 2, radius: 3.5, dodge: 7.5 },
 };
 const CASCADE_DRAW_ORDER = ["Black", "Mixed", "Asian", "Other"];
 const CASCADE_LABELLED = ["Black", "Asian"];
+const CASCADE_Y_MAX = 2.5;
 
-const cascadeY = (rri) => 260 - (rri - 0.5) * 130;
+const cascadeY = (rri) => 260 - (rri - 0.5) * (260 / (CASCADE_Y_MAX - 0.5));
+
+/** "2.40 (95% CI 2.35 to 2.46)", from a derived rri.json record. */
+function rriWithInterval(record) {
+  return `${record.rri.toFixed(2)} (95% CI ${record.ci_lower.toFixed(2)} ` +
+    `to ${record.ci_upper.toFixed(2)})`;
+}
+
+/**
+ * Whether an rri.json record is withheld under disclosure control. The row
+ * is present with null values; it is never drawn, never tabulated as a
+ * figure and never interpolated across.
+ */
+const withheld = (record) => record.suppressed === true || record.rri == null;
+
+/** Whether a derived record's published interval includes 1. */
+const includesOne = (record) => record.significance_flag === "ci_includes_1";
 
 
 // --------------------------------------------------------------------------
@@ -62,92 +82,172 @@ const cascadeY = (rri) => 260 - (rri - 0.5) * 130;
 //
 // An opinionated, hand-built inline SVG, rather than an Observable Plot
 // chart, generated at build time from rri.json. The plot geometry follows
-// the agreed reference design.
+// the agreed reference design, with three additions made in December 2026:
+// the 95% exact interval on every point, a table of the same figures
+// beneath, and a visible break between the two policing stages and the two
+// court stages. A row withheld under disclosure control is left out of the
+// chart and marked in the table. The first pair are rates per child in the population; the
+// second are shares of the children who reach that stage. The line joining
+// arrest to remand is therefore dashed: it joins two measures on different
+// denominators, and its slope is not a change in disparity.
 // --------------------------------------------------------------------------
 export function renderCascade() {
   const rri = load("rri.json").records;
 
-  // value[ethnicity][stageIndex] = RRI. Custodial sentencing uses the
-  // three-year pooled estimate.
-  const value = {};
+  // cell[ethnicity][stageIndex] = the rri.json record. Custodial sentencing
+  // uses the three-year pooled estimate.
+  const cell = {};
   for (const record of rri) {
     if (record.provenance !== "prism_r_derived") continue;
     const stage = CASCADE_DECISIONS.indexOf(record.decision_point);
     if (stage < 0) continue;
     if (record.decision_point === "custodial_sentence" && !record.pooled) continue;
     if (!CASCADE_LINE[record.ethnicity]) continue;
-    (value[record.ethnicity] ??= {})[stage] = record.rri;
+    (cell[record.ethnicity] ??= {})[stage] = record;
   }
 
-  // Data-driven lines and markers.
+  // Data-driven lines, interval bars and markers. Groups are dodged a few
+  // pixels apart so that intervals at the same stage can be told apart.
   let lines = "";
   for (const ethnicity of CASCADE_DRAW_ORDER) {
     const cfg = CASCADE_LINE[ethnicity];
-    const points = CASCADE_X
-      .map((x, i) => `${x},${cascadeY(value[ethnicity][i]).toFixed(1)}`)
-      .join(" ");
+    const px = (i) => CASCADE_X[i] + cfg.dodge;
+    const py = (i) => cascadeY(cell[ethnicity][i].rri).toFixed(1);
+    const shown = (i) => !withheld(cell[ethnicity][i]);
+    // No line is drawn to or across a withheld point: joining its
+    // neighbours would suggest a value for it.
+    const segment = (from, to, dashed) =>
+      !shown(from) || !shown(to) ? "" :
+      `<line x1="${px(from)}" y1="${py(from)}" x2="${px(to)}" y2="${py(to)}" ` +
+      `stroke="${cfg.colour}" stroke-linecap="round" ` +
+      (dashed
+        ? `stroke-width="1.25" stroke-dasharray="2 5" opacity="0.75"/>`
+        : `stroke-width="${cfg.width}"/>`);
+    const bars = CASCADE_X
+      .map((_, i) => {
+        if (!shown(i)) return "";
+        const record = cell[ethnicity][i];
+        const lo = cascadeY(record.ci_lower).toFixed(1);
+        const hi = cascadeY(record.ci_upper).toFixed(1);
+        return `<path d="M${px(i)},${lo}V${hi}M${px(i) - 2.5},${lo}h5` +
+          `M${px(i) - 2.5},${hi}h5" fill="none" stroke="${cfg.colour}" ` +
+          `stroke-width="1.1"/>`;
+      })
+      .join("");
     const dots = CASCADE_X
       .map(
-        (x, i) =>
-          `<circle cx="${x}" cy="${cascadeY(value[ethnicity][i]).toFixed(1)}" ` +
-          `r="${cfg.radius}" fill="${cfg.colour}"/>`,
+        (_, i) => !shown(i) ? "" :
+          `<circle cx="${px(i)}" cy="${py(i)}" r="${cfg.radius}" ` +
+          `fill="${cfg.colour}"><title>${ethnicity}, ` +
+          `${CASCADE_STAGES[i].toLowerCase()}: RRI ` +
+          `${rriWithInterval(cell[ethnicity][i])}</title></circle>`,
       )
       .join("");
-    lines +=
-      `<polyline points="${points}" fill="none" stroke="${cfg.colour}" ` +
-      `stroke-width="${cfg.width}" stroke-linecap="round" stroke-linejoin="round"/>` +
-      dots;
+    lines += segment(0, 1, false) + segment(1, 2, true) + segment(2, 3, false) +
+      bars + dots;
   }
 
   // Emphasised endpoint labels for Black and Asian, in a darker line tint.
   let endLabels = "";
   for (const ethnicity of CASCADE_LABELLED) {
     const cfg = CASCADE_LINE[ethnicity];
-    const left = value[ethnicity][0];
-    const right = value[ethnicity][3];
+    const left = cell[ethnicity][0].rri;
+    const right = cell[ethnicity][3].rri;
     endLabels +=
-      `<text x="-9" y="${cascadeY(left).toFixed(1)}" text-anchor="end" ` +
-      `dominant-baseline="middle" fill="${cfg.emphasis}">${left.toFixed(2)}</text>` +
-      `<text x="569" y="${cascadeY(right).toFixed(1)}" text-anchor="start" ` +
+      (cfg.dodge < 0
+        // Left of the axis the label would sit on a marker dodged that way,
+        // so it goes above and to the right of the marker instead.
+        ? `<text x="${cfg.dodge + 7}" y="${(cascadeY(left) - 9).toFixed(1)}" ` +
+          `text-anchor="start" fill="${cfg.emphasis}">${left.toFixed(2)}</text>`
+        : `<text x="-15" y="${cascadeY(left).toFixed(1)}" text-anchor="end" ` +
+          `dominant-baseline="middle" fill="${cfg.emphasis}">${left.toFixed(2)}</text>`) +
+      `<text x="574" y="${cascadeY(right).toFixed(1)}" text-anchor="start" ` +
       `dominant-baseline="middle" fill="${cfg.emphasis}">${right.toFixed(2)}</text>`;
   }
 
-  const yTicks = [
-    [0.5, 260], [1.0, 195], [1.5, 130], [2.0, 65], [2.5, 0],
-  ]
+  const tickValues = [0.5, 1.0, 1.5, 2.0, 2.5];
+  const yTicks = tickValues
     .map(
-      ([v, y]) =>
-        `<text x="-10" y="${y}" text-anchor="end" dominant-baseline="middle">` +
-        `${v.toFixed(1)}</text>`,
+      (v) =>
+        `<text x="-15" y="${cascadeY(v).toFixed(1)}" text-anchor="end" ` +
+        `dominant-baseline="middle">${v.toFixed(1)}</text>`,
+    )
+    .join("");
+  const gridLines = tickValues
+    .filter((v) => v !== 1.0)
+    .map(
+      (v) =>
+        `<line x1="-10" y1="${cascadeY(v).toFixed(1)}" x2="570" ` +
+        `y2="${cascadeY(v).toFixed(1)}"/>`,
     )
     .join("");
   const xLabels = CASCADE_STAGES.map(
-    (stage, i) => `<text x="${CASCADE_X[i]}" y="285">${stage}</text>`,
+    (stage, i) =>
+      `<text x="${CASCADE_X[i]}" y="285">${stage}</text>` +
+      (CASCADE_STAGE_NOTE[i]
+        ? `<text x="${CASCADE_X[i]}" y="300" font-size="10.5" ` +
+          `fill="#5F5E5A">${CASCADE_STAGE_NOTE[i]}</text>`
+        : ""),
   ).join("");
+  const parity = cascadeY(1).toFixed(1);
 
-  const svg = `<svg viewBox="0 0 680 360" width="100%" role="img" aria-labelledby="cascade-title-svg" style="font-family:${UI_FONT}">
-<title id="cascade-title-svg">Road-to-remand cascade: Relative Rate Index by ethnicity across four decision points</title>
-<g transform="translate(70,30)">
-<line x1="0" y1="0" x2="0" y2="260" stroke="#D3D1C7" stroke-width="0.5"/>
-<line x1="0" y1="260" x2="560" y2="260" stroke="#D3D1C7" stroke-width="0.5"/>
-<g stroke="#F1EFE8" stroke-width="0.5">
-<line x1="0" y1="0" x2="560" y2="0"/>
-<line x1="0" y1="65" x2="560" y2="65"/>
-<line x1="0" y1="130" x2="560" y2="130"/>
-<line x1="0" y1="260" x2="560" y2="260"/>
-</g>
+  const svg = `<svg viewBox="0 0 690 345" width="100%" role="img" aria-labelledby="cascade-title-svg" style="font-family:${UI_FONT}">
+<title id="cascade-title-svg">Road-to-remand cascade: Relative Rate Index by ethnicity across four decision points, with 95% confidence intervals. The figures are in the table that follows.</title>
+<g transform="translate(74,34)">
+<line x1="-10" y1="0" x2="-10" y2="260" stroke="#D3D1C7" stroke-width="0.5"/>
+<g stroke="#F1EFE8" stroke-width="0.5">${gridLines}</g>
+<line x1="-10" y1="260" x2="570" y2="260" stroke="#D3D1C7" stroke-width="0.5"/>
 <g font-size="11" fill="#888780">${yTicks}</g>
-<line x1="0" y1="195" x2="560" y2="195" stroke="#888780" stroke-width="1" stroke-dasharray="4 4"/>
-<text x="555" y="190" text-anchor="end" font-size="10.5" fill="#5F5E5A">White baseline (1.0)</text>
+<line x1="280.5" y1="-6" x2="280.5" y2="260" stroke="#D3D1C7" stroke-width="0.75" stroke-dasharray="2 4"/>
+<g font-size="10.5" fill="#5F5E5A" text-anchor="middle">
+<text x="93.5" y="-16">Rate per child in the population</text>
+<text x="467" y="-16">Share of children who reach the stage</text>
+</g>
+<line x1="-10" y1="${parity}" x2="570" y2="${parity}" stroke="#888780" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="93.5" y="${(cascadeY(1) + 14).toFixed(1)}" text-anchor="middle" font-size="10.5" fill="#5F5E5A">White baseline (1.0)</text>
 <g font-size="12" fill="#444441" text-anchor="middle">${xLabels}</g>
 <g>${lines}</g>
 <g font-size="11.5" font-weight="500">${endLabels}</g>
 </g>
 </svg>`;
 
+  // The same figures as a table: the intervals to two decimal places, which
+  // the chart can only show approximately, and readable without the chart.
+  const tableRows = CASCADE_DRAW_ORDER.map((ethnicity) => {
+    const cells = CASCADE_X.map((_, i) => {
+      const record = cell[ethnicity][i];
+      if (withheld(record)) {
+        return `<td class="withheld">withheld<sup>‡</sup></td>`;
+      }
+      const dagger = includesOne(record) ? `<sup>†</sup>` : "";
+      return `<td>${record.rri.toFixed(2)}${dagger}<span>` +
+        `${record.ci_lower.toFixed(2)} to ${record.ci_upper.toFixed(2)}</span></td>`;
+    }).join("");
+    return `<tr><th scope="row"><span class="sw" style="background:` +
+      `${CASCADE_LINE[ethnicity].colour}"></span>${ethnicity}</th>${cells}</tr>`;
+  }).join("");
+  const anyIncludesOne = CASCADE_DRAW_ORDER.some((ethnicity) =>
+    CASCADE_X.some((_, i) => includesOne(cell[ethnicity][i])));
+  const withheldCells = CASCADE_DRAW_ORDER.flatMap((ethnicity) =>
+    CASCADE_X.map((_, i) => [ethnicity, i])
+      .filter(([, i]) => withheld(cell[ethnicity][i])));
+  const table = `<table class="cascade-table">
+<caption>Relative Rate Index, with its 95% exact confidence interval beneath. White children are the baseline, 1.00 at every stage.</caption>
+<thead><tr><th scope="col"></th>${CASCADE_STAGES.map((stage, i) =>
+    `<th scope="col">${stage}` +
+    (CASCADE_STAGE_NOTE[i] ? `<span>${CASCADE_STAGE_NOTE[i]}</span>` : "") +
+    `</th>`).join("")}</tr></thead>
+<tbody>${tableRows}</tbody>
+</table>` + (anyIncludesOne
+    ? `\n<p class="cascade-table-note"><sup>†</sup> The interval includes 1, so this estimate is not statistically distinguishable from parity with White children.</p>`
+    : "") + withheldCells.map(([ethnicity, i]) =>
+    `\n<p class="cascade-table-note"><sup>‡</sup> The ${ethnicity} ${CASCADE_STAGES[i].toLowerCase()} index is withheld to protect a secondary suppression, and is not drawn. The underlying counts are published in YJB Youth Justice Statistics 2024 to 2025, Table 6.1.</p>`).join("");
+
+  const f = (ethnicity, i) => cell[ethnicity][i].rri.toFixed(2);
+
   return `<figure class="cascade">
 <p class="cascade-title">The road to remand: relative rate by ethnicity, four decision points</p>
-<p class="cascade-subtitle">Children aged 10 to 17, England and Wales, year ending March 2025. An RRI of 1.0 represents parity with White children.</p>
+<p class="cascade-subtitle">Children aged 10 to 17, England and Wales. Stop and search, arrest and remand: year ending March 2025. Custodial sentence: pooled across the years ending March 2023, 2024 and 2025. An RRI of 1.0 represents parity with White children. Bars show 95% exact confidence intervals.</p>
 <ul class="cascade-legend">
 <li><span class="sw" style="background:#534AB7"></span>Black</li>
 <li><span class="sw" style="background:#D85A30"></span>Mixed</li>
@@ -156,8 +256,102 @@ export function renderCascade() {
 <li><span class="sw sw-baseline"></span>White baseline</li>
 </ul>
 ${svg}
-<p class="cascade-finding">The four groups do not follow one pattern. For Black children the disparity is widest at the first point of contact, a stop and search rate 2.40 times the White rate, and is lower at each later stage. For Asian children it runs the other way, from below parity at the policing stages to above it at the court. On these figures, much of the measured disparity is present before a child reaches the court.</p>
-<p class="caption">PRISM-R analysis. Stop and search and arrest computed from Home Office Police powers and procedures, year ending March 2025. Remand and the pooled custodial sentencing estimate computed from YJB Youth Justice Statistics 2024-25. Retrieved May 2026. <a href="/data/manifest.json">See the build manifest</a>.</p>
+${table}
+<p class="cascade-finding">The four groups do not follow one pattern. For Black children the RRI is above 1 at every stage: ${f("Black", 0)} at stop and search and ${f("Black", 1)} at arrest, then ${f("Black", 2)} at remand and ${f("Black", 3)} at pooled custodial sentencing. For Asian children it is below 1 at the two policing stages and above 1 at the two court stages. The policing figures are measured against the whole child population and the court figures among children who reach court, so the two pairs are not ranked against each other by size. Disparity is present before any court involvement, and a court-stage RRI above 1 shows further disparity among the children who reach court.</p>
+<p class="caption">PRISM-R analysis. Stop and search and arrest computed from Home Office Police powers and procedures, year ending March 2025. Remand computed from YJB Youth Justice Statistics 2024-25, Table 6.1, year ending March 2025. Custodial sentencing computed from Table 5.8 of the same publication, children sentenced for indictable offences, pooled across the years ending March 2023, 2024 and 2025. Stop and search and arrest are rates per child in the Census 2021 population aged 10 to 17, while remand is the share of children subject to a remand decision who are remanded to youth detention accommodation, and custodial sentencing is the share of children sentenced for indictable offences who receive immediate custody. The dotted line between arrest and remand joins figures on different denominators. Retrieved May 2026. <a href="/data/manifest.json">See the build manifest</a>.</p>
+</figure>`;
+}
+
+
+// --------------------------------------------------------------------------
+// Chart A2: the pooled child custodial sentencing RRI with its single years
+//
+// docs/methods.md, Pooling for small-count stability, requires the pooled
+// estimate to be shown with the three single-year points, so a reader sees
+// the instability the pooling smooths. One panel per ethnic group: three
+// open markers for the years ending March 2023, 2024 and 2025, and a filled
+// marker for the pooled estimate, each with its 95% exact interval.
+// --------------------------------------------------------------------------
+export function renderPooledCustody() {
+  const rows = load("rri.json").records.filter(
+    (r) => r.provenance === "prism_r_derived" &&
+      r.decision_point === "custodial_sentence" && CASCADE_LINE[r.ethnicity]);
+  const years = [...new Set(rows.filter((r) => !r.pooled).map((r) => r.year))].sort();
+
+  const W = 560, H = 220, yMax = 4;
+  const y = (v) => H - (v / yMax) * H;
+  const band = W / CASCADE_DRAW_ORDER.length;
+  const yearOffsets = [-50, -20, 10];
+  const pooledOffset = 46;
+
+  let axis = "";
+  for (const v of [0, 1, 2, 3, 4]) {
+    if (v !== 1) {
+      axis += `<line x1="0" y1="${y(v)}" x2="${W}" y2="${y(v)}" ` +
+        `stroke="${v === 0 ? "#D3D1C7" : "#F1EFE8"}" stroke-width="0.5"/>`;
+    }
+    axis += `<text x="-10" y="${y(v)}" text-anchor="end" ` +
+      `dominant-baseline="middle" font-size="11" fill="#888780">${v.toFixed(1)}</text>`;
+  }
+  axis += `<line x1="0" y1="${y(1)}" x2="${W}" y2="${y(1)}" stroke="#888780" ` +
+    `stroke-width="1" stroke-dasharray="4 4"/>`;
+
+  const bar = (x, record, width) =>
+    `<path d="M${x},${y(record.ci_lower).toFixed(1)}V${y(record.ci_upper).toFixed(1)}` +
+    `M${x - 3},${y(record.ci_lower).toFixed(1)}h6` +
+    `M${x - 3},${y(record.ci_upper).toFixed(1)}h6" fill="none" ` +
+    `stroke-width="${width}"/>`;
+
+  let body = "";
+  CASCADE_DRAW_ORDER.forEach((ethnicity, g) => {
+    const cfg = CASCADE_LINE[ethnicity];
+    const centre = band * g + band / 2;
+    if (g > 0) {
+      body += `<line x1="${band * g}" y1="0" x2="${band * g}" y2="${H + 34}" ` +
+        `stroke="#F1EFE8" stroke-width="1"/>`;
+    }
+    let group = "";
+    years.forEach((year, i) => {
+      const record = rows.find((r) => r.ethnicity === ethnicity && !r.pooled &&
+        r.year === year);
+      const x = centre + yearOffsets[i];
+      group += `<g opacity="0.8">${bar(x, record, 1)}</g>` +
+        `<circle cx="${x}" cy="${y(record.rri).toFixed(1)}" r="3.5" ` +
+        `fill="#ffffff" stroke-width="1.6"><title>${ethnicity}, year ending ` +
+        `March ${year}: RRI ${rriWithInterval(record)}</title></circle>` +
+        `<text x="${x}" y="${H + 14}" text-anchor="middle" font-size="10" ` +
+        `fill="#5F5E5A" stroke="none">${year}</text>`;
+    });
+    const pooled = rows.find((r) => r.ethnicity === ethnicity && r.pooled);
+    const x = centre + pooledOffset;
+    group += bar(x, pooled, 2.2) +
+      `<circle cx="${x}" cy="${y(pooled.rri).toFixed(1)}" r="5" ` +
+      `fill="${cfg.colour}" stroke="none"><title>${ethnicity}, three years ` +
+      `pooled: RRI ${rriWithInterval(pooled)}</title></circle>` +
+      `<text x="${x}" y="${H + 14}" text-anchor="middle" font-size="10" ` +
+      `font-weight="600" fill="${cfg.emphasis}" stroke="none">pooled</text>` +
+      `<text x="${x}" y="${(y(pooled.ci_upper) - 6).toFixed(1)}" ` +
+      `text-anchor="middle" font-size="11" font-weight="600" ` +
+      `fill="${cfg.emphasis}" stroke="none">${pooled.rri.toFixed(2)}` +
+      `${includesOne(pooled) ? "†" : ""}</text>`;
+    body += `<g stroke="${cfg.colour}">${group}</g>` +
+      `<text x="${centre}" y="${H + 32}" text-anchor="middle" font-size="12" ` +
+      `fill="#444441">${ethnicity}</text>`;
+  });
+
+  const svg = `<svg viewBox="0 0 640 276" width="100%" role="img" ` +
+    `aria-labelledby="pooled-title-svg" style="font-family:${UI_FONT}">` +
+    `<title id="pooled-title-svg">Child custodial sentencing Relative Rate ` +
+    `Index by ethnic group: the three single-year estimates and the ` +
+    `three-year pooled estimate, each with its 95% confidence interval</title>` +
+    `<g transform="translate(62,14)">${axis}${body}</g></svg>`;
+
+  const anyIncludesOne = rows.some((r) => r.pooled && includesOne(r));
+  return `<figure class="cascade">
+<p class="cascade-title">Custodial sentencing: the pooled estimate and the three years behind it</p>
+<p class="cascade-subtitle">Children sentenced for indictable offences, England and Wales. Open markers: single years ending March ${years.join(", ").replace(/, (\d+)$/, " and $1")}. Filled marker: the three years pooled. Bars show 95% exact confidence intervals. The dashed line is parity with White children, an RRI of 1.0.</p>
+${svg}
+${anyIncludesOne ? `<p class="cascade-table-note"><sup>†</sup> The pooled interval includes 1, so this estimate is not statistically distinguishable from parity with White children.</p>\n` : ""}<p class="caption">PRISM-R analysis of YJB Youth Justice Statistics 2024-25, Table 5.8: the share of children sentenced for indictable offences who receive immediate custody, relative to White children. The pooled estimate sums the counts for the years ending March 2023, 2024 and 2025. Retrieved May 2026. <a href="/data/manifest.json">See the build manifest</a>.</p>
 </figure>`;
 }
 

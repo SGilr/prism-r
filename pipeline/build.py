@@ -153,8 +153,7 @@ STEPS: tuple[Step, ...] = (
          reads=("geo_crosswalk.json",)),
     Step("rri", "compute_rri.py",
          ("rri.json",), ("yjb", "ons", "dfe", "home_office", "imd"),
-         reads=("remand_outcomes.json", "populations.json",
-                "context_indicators.json")),
+         reads=("populations.json", "geographies.json")),
     Step("target", "compute_target.py",
          ("target_tracker.json",), ("yjb", "ycs"),
          reads=("custody_monthly.json", "custody_episode_length.json",
@@ -164,6 +163,8 @@ STEPS: tuple[Step, ...] = (
          ("explorer/index.json", "explorer/rgn.json", "explorer/utla.json",
           "explorer/lad.json", "explorer/pfa.json"),
          ("crosswalk", "ons", "dfe", "home_office", "imd"),
+         # The stop and search and arrest comparators are read from the Home
+         # Office source tables, not from context_indicators.json.
          reads=("geographies.json", "geo_crosswalk.json", "populations.json",
                 "context_indicators.json"),
          after_suppression=True),
@@ -553,9 +554,9 @@ def suppression_ordering_issues() -> list[str]:
     runs, and there are exactly two correct answers:
 
       before  the step's own output is itself covered by a plan, so the
-              suppression stage will process what it writes. compute_rri is
-              of this kind: it needs the true counts to compute a rate, and
-              rri.json is suppressed afterwards.
+              suppression stage will process what it writes. compute_rri
+              was of this kind until December 2026; it now reads its counts
+              from the source tables and no suppression-controlled file.
       after   the step's output is not covered by any plan, so nothing
               downstream will clean it. It must therefore read data that has
               already been through the stage, or it will republish figures
@@ -647,7 +648,8 @@ def _validate_csv(filename: str, path: Path) -> tuple[bool, str]:
         return False, f"{filename}: missing provenance columns {sorted(missing)}"
     figures = ("value", "count", "population", "remand", "numerator",
                "rate_per_100", "rate_per_1000", "source_rate",
-               "rolling_avg_12m")
+               "rolling_avg_12m", "rri", "ci_lower", "ci_upper", "events",
+               "total", "significance_flag")
     rows = list(reader)
     for row in rows:
         if row.get("disclosure_status") not in ("suppressed", "source_suppressed"):
@@ -754,6 +756,10 @@ class SuppressionPlan:
     id_fields     fields whose values form a unique cell id
     indicators    if set, only records with one of these indicator values
                   are in scope; None means every record
+    total_group_fields  fields defining a second group across the first,
+                  for cells whose total along that second dimension is also
+                  published; see PUBLISHED_NATIONAL_TOTALS
+    total_indicators    the indicators the second group applies to
     """
 
     filename: str
@@ -761,6 +767,18 @@ class SuppressionPlan:
     group_fields: tuple[str, ...]
     id_fields: tuple[str, ...]
     indicators: tuple[str, ...] | None = None
+    total_group_fields: tuple[str, ...] = ()
+    total_indicators: tuple[str, ...] = ()
+
+
+# Indicators whose national total by ethnic group PRISM-R publishes, as the
+# events of a Relative Rate Index row in rri.json. A force-level cell of one
+# of these sits under two published totals: its force, across ethnic groups,
+# and its ethnic group, across forces. Suppression by force alone can leave
+# an ethnic group with exactly one suppressed cell in the country, which the
+# national total then gives back by subtraction. Found in December 2026 for
+# Mixed arrests; see docs/methods.md, Corrections.
+PUBLISHED_NATIONAL_TOTALS: tuple[str, ...] = ("arrest_count", "stop_search_rate")
 
 
 SUPPRESSION_PLANS: tuple[SuppressionPlan, ...] = (
@@ -774,6 +792,8 @@ SUPPRESSION_PLANS: tuple[SuppressionPlan, ...] = (
         ("geo_id", "year", "indicator", "breakdown"),
         ("geo_id", "year", "indicator", "breakdown", "ethnicity"),
         indicators=("lac_count", "arrest_count", "stop_search_rate"),
+        total_group_fields=("year", "indicator", "breakdown", "ethnicity"),
+        total_indicators=PUBLISHED_NATIONAL_TOTALS,
     ),
     SuppressionPlan(
         "custody_monthly.json", "count",
@@ -827,10 +847,17 @@ def suppress_records(records: list[dict], plan: SuppressionPlan) -> list[dict]:
             record.get("disclosure_status") == "source_suppressed"
             or record.get("suppressed") is True
         )
+        extra_groups: tuple[str, ...] = ()
+        if (plan.total_group_fields
+                and record.get("indicator") in plan.total_indicators
+                and record.get("ethnicity") is not None):
+            extra_groups = ("national|" + "|".join(
+                str(record.get(f)) for f in plan.total_group_fields),)
         cells.append(Cell(
             cell_id=cell_id, group=group,
             count=record.get(plan.count_field),
             source_suppressed=source_suppressed,
+            extra_groups=extra_groups,
         ))
         index_by_id[cell_id] = i
     result = apply_suppression(cells)
@@ -843,8 +870,11 @@ def suppress_records(records: list[dict], plan: SuppressionPlan) -> list[dict]:
         # against a known denominator, the Census child population in the
         # stop and search case, gives the count back exactly, so suppressing
         # the count alone would leak it.
+        # The last five are the RRI's: an index against the published
+        # White baseline counts gives its own numerator back.
         for derived in ("numerator", "rate_per_100", "rate_per_1000",
-                        "source_rate", "share"):
+                        "source_rate", "share", "rri", "ci_lower",
+                        "ci_upper", "significance_flag", "total"):
             if record.get(derived) is not None:
                 record[derived] = None
         record["suppressed"] = True
@@ -856,6 +886,71 @@ def suppress_records(records: list[dict], plan: SuppressionPlan) -> list[dict]:
         if record.get("disclosure_status") != "source_suppressed":
             record["disclosure_status"] = "suppressed"
     return [{**entry, "dataset": plan.filename} for entry in result.audit]
+
+
+# Fields of an rri.json row that give its denominator back. The index and
+# its interval are on this list as well as the counts: against the White
+# baseline counts, which are published, an index is the denominator written
+# differently.
+RRI_WITHHELD_FIELDS = ("rri", "ci_lower", "ci_upper", "significance_flag",
+                       "events", "total")
+RRI_WITHHELD_NOTE = (
+    "Withheld to protect a secondary suppression. The denominator of this "
+    "index is the sum of the group's remand decisions by type, one of which "
+    "is suppressed in remand_outcomes.json; publishing the index or its "
+    "counts would give that cell back by subtraction. The underlying counts "
+    "are published in YJB Youth Justice Statistics 2024 to 2025, Table 6.1."
+)
+
+
+def withhold_exposing_rri_rows(rri_records: list[dict],
+                               remand_records: list[dict]) -> list[dict]:
+    """Withhold a child remand RRI row whose total would expose a cell.
+
+    The remand RRI's denominator for an ethnic group is the sum of that
+    group's remand decisions across the four remand types. If exactly one
+    of those cells is suppressed in remand_outcomes.json, the published
+    total less the three published cells is the suppressed one. Two or more
+    suppressed cells leave only their sum, which is the standard the
+    secondary rule itself works to. The row is kept, so a reader can see
+    that the figure exists and why it is absent, with every field that
+    carries the denominator set to null. Applied in place, after the
+    suppression plans have run. Returns the audit entries.
+    """
+    suppressed_cells: dict[tuple, int] = {}
+    for record in remand_records:
+        if record.get("breakdown") != "ethnicity" or record.get("suppressed") is not True:
+            continue
+        key = (record["geo_id"], record["year"], record["ethnicity"])
+        suppressed_cells[key] = suppressed_cells.get(key, 0) + 1
+
+    audit = []
+    for row in rri_records:
+        if row.get("provenance") != "prism_r_derived" or row.get("decision_point") != "remand":
+            continue
+        if suppressed_cells.get((row["geo_id"], row["year"], row["ethnicity"])) != 1:
+            continue
+        for field in RRI_WITHHELD_FIELDS:
+            row[field] = None
+        row["suppressed"] = True
+        row["suppression_rule"] = "secondary"
+        row["disclosure_status"] = "suppressed"
+        row["disclosure_note"] = RRI_WITHHELD_NOTE
+        plan = next(p for p in SUPPRESSION_PLANS if p.filename == "rri.json")
+        audit.append({
+            "cell_id": "|".join(str(row.get(f)) for f in plan.id_fields),
+            "group": "|".join(str(row.get(f)) for f in plan.group_fields),
+            "rule": "secondary",
+            "reason": "total_exposes_suppressed_cell",
+            "original_count": None,
+            "resulting_state": "suppressed",
+            "detail": (
+                "index, interval and counts withheld: the row's total would "
+                "give back the single suppressed remand cell for this group "
+                "in remand_outcomes.json"),
+            "dataset": "rri.json",
+        })
+    return audit
 
 
 def _write_processed(path: Path, payload: dict) -> None:
@@ -890,6 +985,21 @@ def suppress_outputs() -> dict:
             log.warning("  suppression: %s, %d cells suppressed", plan.filename, suppressed)
         else:
             log.info("  suppression: %s, no cell suppressed", plan.filename)
+
+    # A derived figure can undo a suppression in the file it was computed
+    # from. The remand RRI is the case: see withhold_exposing_rri_rows.
+    rri_path = PROCESSED_DIR / "rri.json"
+    remand_path = PROCESSED_DIR / "remand_outcomes.json"
+    if rri_path.exists() and remand_path.exists():
+        rri_payload = json.loads(rri_path.read_text(encoding="utf-8"))
+        remand = json.loads(remand_path.read_text(encoding="utf-8"))["records"]
+        entries = withhold_exposing_rri_rows(rri_payload["records"], remand)
+        if entries:
+            _write_processed(rri_path, rri_payload)
+            audit.extend(entries)
+            by_dataset["rri.json"] = by_dataset.get("rri.json", 0) + len(entries)
+            log.warning("  suppression: rri.json, %d index rows withheld to "
+                        "protect a suppressed remand cell", len(entries))
 
     by_rule: dict[str, int] = {}
     for entry in audit:

@@ -32,8 +32,12 @@ confidence interval. MoJ's p-value-based significance flag is retained.
 The stop and search and arrest RRIs are computed by PRISM-R from Home Office
 open data: the event rate is searches, or arrests, of children aged 10 to 17
 in the year ending March 2025 over the Census 2021 child population for the
-ethnic group. These national counts are summed from the by-ethnicity records
-in context_indicators.json, written by pipeline/ingest_home_office.py.
+ethnic group. These national counts are summed across police force areas
+from the Home Office open data tables, through the readers in
+pipeline/ingest_home_office.py.
+
+No count is read from a file the disclosure-control stage rewrites, so the
+result does not depend on whether this step runs before or after it.
 
 The child RRIs are computed by PRISM-R from open data. No child-specific RRI
 exists in published official statistics. Confidence intervals are exact,
@@ -74,6 +78,7 @@ import pandas as pd
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+from pipeline import ingest_home_office, ingest_yjb  # noqa: E402
 from pipeline.exact_ci import exact_rate_ratio_interval  # noqa: E402
 from pipeline.serialise import stable_float  # noqa: E402
 PROCESSED_DIR = REPO_ROOT / "data" / "processed"
@@ -81,12 +86,15 @@ PROCESSED_DIR = REPO_ROOT / "data" / "processed"
 MOJ_CH9 = REPO_ROOT / "data" / "raw" / "moj" / "ch9_offence_analysis_2024.ods"
 MOJ_CH5 = REPO_ROOT / "data" / "raw" / "moj" / "ch5_defendants_tables_2024.ods"
 YJB_CH5 = REPO_ROOT / "data" / "raw" / "yjb-2024-25" / "Ch 5 - Sentencing of children.xlsx"
-REMAND_OUTCOMES = PROCESSED_DIR / "remand_outcomes.json"
-CONTEXT_INDICATORS = PROCESSED_DIR / "context_indicators.json"
 POPULATIONS = PROCESSED_DIR / "populations.json"
 OUTPUT = PROCESSED_DIR / "rri.json"
 
-# 95% interval. The standard 1.96 multiplier, per the cited method.
+# significance_flag values on prism_r_derived rows. The flag is read from the
+# published 95% exact interval: it says whether that interval excludes 1,
+# parity with White children. The vocabulary is deliberately not MoJ's
+# asterisk, which marks a p-value test and is kept on moj_published rows.
+CI_EXCLUDES_ONE = "ci_excludes_1"
+CI_INCLUDES_ONE = "ci_includes_1"
 
 BASELINE = "White"
 GROUPS = ["Asian", "Black", "Mixed", "Other"]
@@ -176,6 +184,18 @@ def _row(**fields) -> dict:
     return fields
 
 
+def interval_significance_flag(ci_lower: float, ci_upper: float) -> str:
+    """Whether a 95% interval excludes 1, as a significance_flag value.
+
+    Applied to the bounds as published, after rounding for serialisation, so
+    the flag always agrees with the interval a reader sees beside it. An
+    interval with a bound exactly at 1 includes 1.
+    """
+    if ci_lower > 1.0 or ci_upper < 1.0:
+        return CI_EXCLUDES_ONE
+    return CI_INCLUDES_ONE
+
+
 # --------------------------------------------------------------------------
 # Adult RRIs, adopted from MoJ published tables
 # --------------------------------------------------------------------------
@@ -259,31 +279,38 @@ def read_child_custodial_counts() -> dict[int, dict[str, dict[str, int]]]:
 
 
 def read_child_remand_counts() -> dict[str, dict[str, int]]:
-    """Derive child remand counts from data/processed/remand_outcomes.json.
+    """Read child remand counts from YJB Table 6.1, year ending March 2025.
 
     Returns {ethnicity: {"events": custodial remand (ydp), "total": all
-    remand decisions}} for the year ending March 2025. The rate is the
-    proportion of children subject to a remand decision who are remanded to
-    youth detention accommodation.
+    remand decisions}}. The rate is the proportion of children subject to a
+    remand decision who are remanded to youth detention accommodation.
+
+    The counts are read from the source table, through the parser
+    pipeline/ingest_yjb.py uses, and not from remand_outcomes.json. Until
+    December 2026 they were summed from remand_outcomes.json, skipping any
+    cell with a null count on the reasoning that a suppressed cell is below
+    6. That is true only of a primary suppression. A secondary suppression
+    withholds a cell of any size, and one of the cells in this sum is a
+    secondary suppression. Inside a full build the step ran before
+    suppression and saw the whole total; run against the published file, as
+    the test suite and a partial build do, it saw less and would have
+    computed a different RRI without saying so. The total is now the
+    table's own "Total remand episodes" row, the same in either case.
+
+    One row computed from these counts is not published: the build's
+    suppression stage withholds an index whose total would expose a
+    suppressed cell. See withhold_exposing_rri_rows in pipeline/build.py.
     """
-    data = json.loads(REMAND_OUTCOMES.read_text(encoding="utf-8"))
-    counts = {e: {"events": 0, "total": 0} for e in ALL_ETHNICITIES}
-    for record in data["records"]:
-        if record["breakdown"] != "ethnicity" or record["year"] != CHILD_REMAND_YEAR:
-            continue
-        ethnicity = record["ethnicity"]
-        if ethnicity not in counts:
-            continue
-        count = record["count"]
-        # A null count is a disclosure-suppressed cell. compute_rri is run
-        # before the build's suppression stage, so it normally sees complete
-        # data; if run afterwards, a suppressed cell is below 6 and skipping
-        # it shifts a national total by less than the suppression threshold.
-        if count is not None:
-            counts[ethnicity]["total"] += count
-            if record["remand_type"] == "ydp":
-                counts[ethnicity]["events"] = count
-    return counts
+    table = ingest_yjb._read_table_6_1(
+        ingest_yjb._sheet_rows(ingest_yjb.REMAND_CHAPTER, "6.1"))
+    custodial = table["counts"]["ydp"]["ethnicity"]
+    return {
+        ethnicity: {
+            "events": custodial[ethnicity],
+            "total": table["published_total"][ethnicity],
+        }
+        for ethnicity in ALL_ETHNICITIES
+    }
 
 
 # --------------------------------------------------------------------------
@@ -307,18 +334,19 @@ def read_child_population() -> dict[str, int]:
 def read_home_office_counts(indicator: str) -> dict[str, dict[str, int]]:
     """National event counts and the child-population denominator.
 
-    The events are summed from the by-ethnicity records of context_indicators.json
-    (written by pipeline/ingest_home_office.py); the denominator is the Census
-    child population. Returns {ethnicity: {"events": ..., "total": ...}}.
+    The events are read from the Home Office open data tables, through the
+    readers pipeline/ingest_home_office.py uses, and summed across police
+    force areas; the denominator is the Census child population. Returns
+    {ethnicity: {"events": ..., "total": ...}}.
+
+    Until December 2026 the events were summed from context_indicators.json,
+    skipping any cell with a null value. That file is rewritten by the
+    suppression stage, so the sum was complete only when this step ran
+    before it, as it does in a full build. Run against the published file
+    the sum fell short by every withheld force-level cell. Reading the
+    source makes the result the same whenever the step runs.
     """
-    data = json.loads(CONTEXT_INDICATORS.read_text(encoding="utf-8"))
-    events = {ethnicity: 0 for ethnicity in ALL_ETHNICITIES}
-    for record in data["records"]:
-        if record["indicator"] != indicator or record["breakdown"] != "by_ethnicity":
-            continue
-        # A null value is a disclosure-suppressed cell; see read_child_remand_counts.
-        if record["ethnicity"] in events and record["value"] is not None:
-            events[record["ethnicity"]] += record["value"]
+    events = ingest_home_office.national_counts(indicator)
     population = read_child_population()
     return {
         ethnicity: {"events": events[ethnicity], "total": population[ethnicity]}
@@ -366,7 +394,7 @@ def _child_block(
     pooled: bool,
     source: dict = CHILD_SOURCE,
 ) -> list[dict]:
-    """Five rows computed by PRISM-R from child counts, with Wald CIs.
+    """Five rows computed by PRISM-R from child counts, with exact CIs.
 
     For custodial sentencing and remand the rate is events over a count of
     children; for stop and search and arrests it is events over the Census
@@ -377,7 +405,7 @@ def _child_block(
     rows = []
     for ethnicity in ALL_ETHNICITIES:
         if ethnicity == BASELINE:
-            rri, ci_lower, ci_upper = 1.0, None, None
+            rri, ci_lower, ci_upper, flag = 1.0, None, None, None
         else:
             result = relative_rate_index(
                 counts[ethnicity]["events"],
@@ -392,6 +420,7 @@ def _child_block(
             rri = result.rri
             ci_lower = stable_float(result.ci_lower)
             ci_upper = stable_float(result.ci_upper)
+            flag = interval_significance_flag(ci_lower, ci_upper)
         rows.append(
             _row(
                 geo_id="ew",
@@ -405,7 +434,7 @@ def _child_block(
                 ci_lower=ci_lower,
                 ci_upper=ci_upper,
                 ci_method="exact_poisson_conditional",
-                significance_flag=None,
+                significance_flag=flag,
                 events=counts[ethnicity]["events"],
                 total=counts[ethnicity]["total"],
                 source_table=source_table,
@@ -502,6 +531,16 @@ def write_rri() -> dict:
                 "after a methods evaluation; see the corrections section of "
                 "docs/methods.md. Applied to prism_r_derived rows only."
             ),
+            "significance_flag": (
+                "On prism_r_derived rows the flag is read from the published "
+                f"95% exact interval: {CI_EXCLUDES_ONE!r} where the interval "
+                f"lies wholly above or wholly below 1, {CI_INCLUDES_ONE!r} "
+                "where it includes 1, null for the White baseline. It is a "
+                "statement about the interval and carries no correction for "
+                "the number of comparisons. On moj_published rows the flag "
+                "is MoJ's own p-value marker, carried as published; the two "
+                "are different tests and are not comparable."
+            ),
             "pooling": (
                 "The child custodial sentencing RRI is presented as a "
                 "three-year pooled estimate (period_basis "
@@ -543,7 +582,12 @@ def write_rri() -> dict:
                 "ethnicity. White is the baseline, rri 1.0 by definition. "
                 "ci_lower and ci_upper are null for moj_published rows and "
                 "for White baseline rows. events and total are the rate "
-                "numerator and denominator, given for prism_r_derived rows."
+                "numerator and denominator, given for prism_r_derived rows. "
+                "A row withheld under disclosure control stays in the file "
+                "with suppressed true, a disclosure_note giving the reason, "
+                "and null rri, interval, flag, events and total; it is "
+                "withheld by the suppression stage of pipeline/build.py, "
+                "not by this script."
             ),
             "counts": {"records": len(rows)},
         },

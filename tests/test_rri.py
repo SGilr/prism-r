@@ -9,6 +9,7 @@ the adult MoJ values. It is a sanity check, not a validation: a breach
 emits a warning for review and does not fail the suite.
 """
 
+import json
 import sys
 import warnings
 from pathlib import Path
@@ -234,3 +235,157 @@ def test_child_sentencing_rri_sanity_check():
             + "; ".join(issues),
             stacklevel=2,
         )
+
+
+# --------------------------------------------------------------------------
+# Significance flag
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("lower, upper, expected", [
+    (1.01, 1.07, "ci_excludes_1"),   # wholly above parity
+    (0.58, 0.62, "ci_excludes_1"),   # wholly below parity
+    (0.96, 2.18, "ci_includes_1"),   # straddles parity
+    (1.0, 1.5, "ci_includes_1"),     # a bound at exactly 1 includes 1
+    (0.5, 1.0, "ci_includes_1"),
+])
+def test_interval_significance_flag(lower, upper, expected):
+    assert compute_rri.interval_significance_flag(lower, upper) == expected
+
+
+def test_derived_rows_are_flagged_from_their_published_interval():
+    """Every prism_r_derived row carries a flag that agrees with the interval
+    published beside it; the White baseline carries none."""
+    for row in compute_rri.build_rri():
+        if row["provenance"] != "prism_r_derived":
+            continue
+        if row["ethnicity"] == "White":
+            assert row["significance_flag"] is None
+            continue
+        excludes = row["ci_lower"] > 1 or row["ci_upper"] < 1
+        assert row["significance_flag"] == (
+            "ci_excludes_1" if excludes else "ci_includes_1")
+
+
+def test_moj_rows_keep_the_moj_flag():
+    """The MoJ p-value marker is carried as published, never recomputed."""
+    for row in compute_rri.build_rri():
+        if row["provenance"] != "moj_published":
+            continue
+        assert row["significance_flag"] not in ("ci_excludes_1", "ci_includes_1")
+        if row["ethnicity"] != "White":
+            assert row["significance_flag"] == "*"
+
+
+def test_the_withdrawn_significance_claims_stay_withdrawn():
+    """The two intervals the September 2026 correction widened across 1."""
+    rows = {
+        (r["ethnicity"], r["period_basis"]): r["significance_flag"]
+        for r in compute_rri.build_rri()
+        if r["decision_point"] == "custodial_sentence"
+        and r["provenance"] == "prism_r_derived"
+    }
+    assert rows[("Other", "pooled_3y_ending_march_2025")] == "ci_includes_1"
+    assert rows[("Asian", "year_ending_march_2024")] == "ci_includes_1"
+    assert rows[("Black", "pooled_3y_ending_march_2025")] == "ci_excludes_1"
+
+
+# --------------------------------------------------------------------------
+# The counts do not depend on the suppression stage
+# --------------------------------------------------------------------------
+def _suppression_controlled_files() -> set[str]:
+    """The processed files disclosure control rewrites, less rri.json itself."""
+    from pipeline import build
+    return {plan.filename for plan in build.SUPPRESSION_PLANS} - {"rri.json"}
+
+
+def test_build_rri_reads_no_suppression_controlled_file(monkeypatch):
+    """compute_rri takes its counts from the source tables.
+
+    A count read from a processed file that the suppression stage rewrites
+    is complete before that stage and short after it, so the RRI would
+    depend on when the step ran. Every route to those files is made to fail
+    here; build_rri must not notice.
+    """
+    controlled = _suppression_controlled_files()
+    real_read_text = Path.read_text
+    real_open = Path.open
+
+    def guarded_read_text(self, *args, **kwargs):
+        assert self.name not in controlled, (
+            f"compute_rri read {self.name}, which disclosure control rewrites")
+        return real_read_text(self, *args, **kwargs)
+
+    def guarded_open(self, *args, **kwargs):
+        assert self.name not in controlled, (
+            f"compute_rri opened {self.name}, which disclosure control rewrites")
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", guarded_read_text)
+    monkeypatch.setattr(Path, "open", guarded_open)
+    rows = compute_rri.build_rri()
+    assert len(rows) == 45
+
+
+def test_the_guard_above_would_catch_a_read(monkeypatch):
+    """The guard is live: reading a controlled file through it fails."""
+    controlled = _suppression_controlled_files()
+    real_read_text = Path.read_text
+
+    def guarded_read_text(self, *args, **kwargs):
+        assert self.name not in controlled
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", guarded_read_text)
+    with pytest.raises(AssertionError):
+        (REPO_ROOT / "data" / "processed" / "context_indicators.json").read_text("utf-8")
+
+
+def test_the_rri_step_declares_no_suppression_controlled_read():
+    from pipeline import build
+    step = build.step_by_name("rri")
+    assert not set(step.reads) & _suppression_controlled_files()
+
+
+def test_child_remand_counts_are_the_published_table_rows():
+    """The remand denominator is YJB Table 6.1's "Total remand episodes" row
+    and the numerator its remand to youth detention accommodation row, read
+    from the source and compared with it here, not with a figure typed in."""
+    from pipeline import ingest_yjb
+    table = ingest_yjb._read_table_6_1(
+        ingest_yjb._sheet_rows(ingest_yjb.REMAND_CHAPTER, "6.1"))
+    counts = compute_rri.read_child_remand_counts()
+    for ethnicity in compute_rri.ALL_ETHNICITIES:
+        assert counts[ethnicity]["total"] == table["published_total"][ethnicity]
+        assert counts[ethnicity]["events"] == table["counts"]["ydp"]["ethnicity"][ethnicity]
+    # Every group's total is the whole of its remand decisions, which the
+    # published, suppressed file cannot supply for a group with a hidden cell.
+    remand = json.loads(
+        (REPO_ROOT / "data" / "processed" / "remand_outcomes.json").read_text("utf-8")
+    )["records"]
+    for ethnicity in compute_rri.ALL_ETHNICITIES:
+        cells = [r for r in remand if r["year"] == 2025
+                 and r["breakdown"] == "ethnicity" and r["ethnicity"] == ethnicity]
+        visible = sum(r["count"] for r in cells if r["count"] is not None)
+        if any(r["count"] is None for r in cells):
+            assert counts[ethnicity]["total"] > visible
+        else:
+            assert counts[ethnicity]["total"] == visible
+
+
+def test_home_office_counts_are_whole_where_the_published_file_is_not():
+    """National stop and search and arrest counts come from the source, so
+    they are complete where the published file has force-level cells
+    withheld: equal to the visible cells for a group with none withheld, and
+    above them for a group with some."""
+    context = json.loads(
+        (REPO_ROOT / "data" / "processed" / "context_indicators.json").read_text("utf-8")
+    )["records"]
+    for indicator in ("stop_search_rate", "arrest_count"):
+        counts = compute_rri.read_home_office_counts(indicator)
+        for ethnicity in compute_rri.ALL_ETHNICITIES:
+            cells = [r for r in context if r["indicator"] == indicator
+                     and r["breakdown"] == "by_ethnicity" and r["ethnicity"] == ethnicity]
+            visible = sum(r["value"] for r in cells if r["value"] is not None)
+            if any(r["value"] is None for r in cells):
+                assert counts[ethnicity]["events"] > visible
+            else:
+                assert counts[ethnicity]["events"] == visible
