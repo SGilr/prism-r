@@ -4,9 +4,9 @@ Guidance for Claude Code when working in this repository. Read it at the start o
 
 ## Project purpose
 
-PRISM-R is an open tool for analysis of remand disproportionality in the youth justice system of England and Wales. It is produced by Oxon Advisory and hosted on Prevention Works (howpreventionworks.com).
+PRISM-R is an open tool for analysis of remand disproportionality in the youth justice system of England and Wales. It is produced by Oxon Advisory Prevention Informatics, the informatics division of Oxon Advisory, and served at prism-r.howpreventionworks.com. Since September 2026 the division name replaces the separate Prevention Works brand in visible copy.
 
-PRISM-R makes the case that remand disproportionality is a prevention failure, and that a trans-disciplinary lens reveals patterns that siloed reporting hides. It is not a statistics portal. It is an argument made interactive, sitting alongside Peat and the Prevention Works community of practice.
+PRISM-R makes the case that remand disproportionality is a prevention failure, and that a trans-disciplinary lens reveals patterns that siloed reporting hides. It is not a statistics portal. It is an argument made interactive, sitting alongside Peat and the other tools of Oxon Advisory Prevention Informatics.
 
 The tool answers four questions in order: what is happening, where is it happening, why might it be happening, and what works. It is empirical. It shows co-occurrence, not causation. Causal or biographical-criminology framing belongs in the narrative and evidence layers, never in the analytic claims of the dashboard.
 
@@ -103,7 +103,7 @@ Editorial rules apply to code comments, error messages, placeholder text, commit
 - No clichéd LLM phrasing.
 - Metric units. A4 for any printable asset.
 - Verified facts only. If a statistic, attribution, or date is uncertain, verify it or mark it `[TO VERIFY]`. Never present an unverified figure as established.
-- Stan Gilmour is referred to as "Stan Gilmour KPM FRSA" or "Mr Stan Gilmour", never as "Professor". His academic appointment is "Honorary Senior Research Fellow at the University of Exeter".
+- Since October 2026 Stan Gilmour is styled "Professor Stan Gilmour KPM FRSA". His academic appointments are Visiting Professor in Violence Prevention and Systems Leadership, De Montfort University, and Honorary Senior Research Fellow at the University of Exeter.
 
 ## Build order
 
