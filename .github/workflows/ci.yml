@@ -13,7 +13,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  # Write, not read, only because a draft release is invisible to a read-only
+  # token, and a refresh branch is tested against the draft bundle cut for it.
+  # The token is handed to the steps that call the API and to nothing else:
+  # the checkout does not keep it, so the tests cannot reach it.
+  contents: write
   statuses: write  # a dispatched run reports itself onto the commit
 
 concurrency:
@@ -37,6 +41,8 @@ jobs:
             -f target_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
@@ -50,11 +56,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Drafts are bundles cut for pull requests still under review and
-          # must not be selected.
-          tag=$(gh release list --json tagName,isDraft \
+          # A refresh branch carries a fetch manifest that names the bundle cut
+          # for it, a draft until the pull request merges. That bundle holds
+          # the newly fetched source files, so it is the one to test against;
+          # the newest published bundle predates them. Any other branch names
+          # no bundle, or one already published, and takes the newest
+          # published bundle. A draft that nothing names is never selected.
+          named=$(python3 -c "import json; print(json.load(open('data/raw/fetch_manifest.json')).get('meta', {}).get('bundle_release') or '')")
+          newest=$(gh release list --json tagName,isDraft \
             --jq '[.[] | select((.tagName | startswith("raw-data-")) and (.isDraft | not))][0].tagName')
-          echo "raw bundle: $tag"
+          if [ -z "$named" ]; then
+            tag=$newest
+          elif gh release view "$named" --json tagName >/dev/null 2>&1; then
+            tag=$named
+          else
+            echo "::error::the fetch manifest names $named but this run cannot read that release; it may have been deleted, or the token may not see drafts"
+            exit 1
+          fi
+          echo "raw bundle: $tag (fetch manifest names: ${named:-none}; newest published: $newest)"
           gh release download "$tag" --pattern '*.tar.gz' --output raw-bundle.tar.gz
           tar xzf raw-bundle.tar.gz
           rm raw-bundle.tar.gz
