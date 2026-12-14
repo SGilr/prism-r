@@ -4,7 +4,7 @@
 
 An open tool for analysis of remand disproportionality in the youth justice system of England and Wales.
 
-PRISM-R makes the case that remand disproportionality is a prevention failure, and that a trans-disciplinary lens reveals patterns that siloed reporting hides. It is not a statistics portal. It is an argument made interactive, sitting alongside Peat and the Prevention Works community of practice.
+PRISM-R makes the case that remand disproportionality is a prevention failure, and that a trans-disciplinary lens reveals patterns that siloed reporting hides. It is not a statistics portal. It is an argument made interactive, sitting alongside Peat and the other tools of Oxon Advisory Prevention Informatics.
 
 The tool shows co-occurrence, not causation.
 
@@ -66,7 +66,7 @@ make test-fast          # skips the slow smoke test
 
 ## Owner
 
-Oxon Advisory. Hosted on Prevention Works (howpreventionworks.com). Independent of government, of the Youth Justice Board, and of any commissioned client. All data is drawn from publicly available sources, listed in `docs/data-sources.md`.
+Oxon Advisory Prevention Informatics, a division of Oxon Advisory. Served at prism-r.howpreventionworks.com. Independent of government, of the Youth Justice Board, and of any commissioned client. All data is drawn from publicly available sources, listed in `docs/data-sources.md`.
 
 ## Licence
 
