@@ -181,8 +181,9 @@ const survey = {
           Table 6.1. The home page's 28% is a different measure from the same
           publication: the Black share of the average population of children
           held in custody on remand during that year, from Table 6.3. The two
-          are consistent. A group whose remands last longer makes up more of
-          the population held than of the decisions made.
+          are consistent. A group
+          <a href="#remand-duration" class="underline underline-offset-2 hover:text-accent">whose remands last longer</a>
+          makes up more of the population held than of the decisions made.
         </p>
       </div>
       <div class="chart mt-6" set:html={disproportion} />
@@ -272,7 +273,7 @@ const survey = {
     </section>
 
     <!-- CHART E: remand duration by ethnicity -->
-    <section class="mt-12">
+    <section id="remand-duration" class="mt-12 scroll-mt-6">
       <h2 class="font-sans text-lg font-semibold tracking-tight text-ink">
         How long children spend on remand
       </h2>
